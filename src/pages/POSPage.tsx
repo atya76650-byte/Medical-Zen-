@@ -237,6 +237,7 @@ export const POSPage: React.FC = () => {
   const [customerHighlightIdx, setCustomerHighlightIdx] = useState(-1);
   const customerPickerRef = useRef<HTMLDivElement | null>(null);
   const customerSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const startNewBillBtnRef = useRef<HTMLButtonElement | null>(null);
   const [saveNewCustomer, setSaveNewCustomer] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -624,8 +625,8 @@ export const POSPage: React.FC = () => {
         return;
       }
 
-      // 'F9' or Ctrl/Cmd+Enter completes bill if ready
-      if (e.key === 'F9' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) {
+      // 'F9' or Ctrl/Cmd+Enter completes bill if ready (ignore key repeat to prevent double-billing)
+      if ((e.key === 'F9' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) && !e.repeat) {
         e.preventDefault();
         const completeBtn = document.getElementById('pos-complete-sale-btn') as HTMLButtonElement | null;
         if (completeBtn && !completeBtn.disabled) {
@@ -821,8 +822,19 @@ export const POSPage: React.FC = () => {
 
   const projectedCreditDueDate = useMemo(() => {
     if (paymentPreview.creditDuePaise <= 0) return null;
-    return computeKolkataDueDate(new Date().toISOString(), effectiveCreditPeriodDays);
+    return computeKolkataDueDate(getKolkataDateString(new Date()), effectiveCreditPeriodDays);
   }, [paymentPreview.creditDuePaise, effectiveCreditPeriodDays]);
+
+  // Warn before closing/reloading tab when an unbilled cart is active (M03)
+  useEffect(() => {
+    if (cartLines.length === 0 || completedSale) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [cartLines.length, completedSale]);
 
   // Credit / Udhaar policy & limit validation
   const creditLimitError = useMemo(() => {
@@ -1572,7 +1584,14 @@ export const POSPage: React.FC = () => {
       <AccessibleDialog
         open={Boolean(completedSale && !isPrintPreviewOpen)}
         onClose={handleNewSale}
-        title={t('pos.saleCompleted')}
+        initialFocusRef={startNewBillBtnRef}
+        title={
+          completedSale?.paymentStatus === 'credit'
+            ? t('pos.saleCompletedCredit')
+            : completedSale?.paymentStatus === 'partial'
+              ? t('pos.saleCompletedPartial')
+              : t('pos.saleCompleted')
+        }
         subtitle={completedSale ? t('pos.invoiceTitle', { number: completedSale.invoiceNumber }) : undefined}
         maxWidthClass="max-w-md"
       >
@@ -1706,9 +1725,10 @@ export const POSPage: React.FC = () => {
             </div>
 
             <button
+              ref={startNewBillBtnRef}
               type="button"
               onClick={handleNewSale}
-              className="w-full py-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold transition min-h-[48px]"
+              className="w-full py-3 rounded-xl bg-teal-700 hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 text-white text-sm font-semibold transition min-h-[48px]"
             >
               {t('pos.startNewBill')}
             </button>

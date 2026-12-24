@@ -43,7 +43,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useI18n } from '../i18n/index.tsx';
-import { areCollectionsReady, hasFailedCollection } from '../domain/syncLifecycle.ts';
+import { areCollectionsComplete, areCollectionsReady, hasFailedCollection } from '../domain/syncLifecycle.ts';
 
 type ReportWorkspaceTab =
   | 'dashboard'
@@ -83,6 +83,7 @@ export const ReportsPage: React.FC = () => {
     syncError,
     dataLoading,
     collectionStates,
+    collectionMeta,
     isDemoMode,
     retrySync,
   } = usePharmacy();
@@ -108,11 +109,18 @@ export const ReportsPage: React.FC = () => {
     ],
     []
   );
+  const reportsIncomplete =
+    !isDemoMode &&
+    !areCollectionsComplete(collectionStates, collectionMeta, reportRequiredCollections);
   const reportsFailed =
     !isDemoMode &&
     (Boolean(syncError) || hasFailedCollection(collectionStates, reportRequiredCollections));
   const reportsReady =
-    isDemoMode || (!reportsFailed && !dataLoading && areCollectionsReady(collectionStates, reportRequiredCollections));
+    isDemoMode ||
+    (!reportsFailed &&
+      !reportsIncomplete &&
+      !dataLoading &&
+      areCollectionsReady(collectionStates, reportRequiredCollections));
 
   const allProducts = useMemo(
     () => [...products, ...generalItems.map(generalItemToProductView)],
@@ -410,10 +418,10 @@ export const ReportsPage: React.FC = () => {
   const reconciliation = useMemo(
     () =>
       buildInventoryReconciliationSummary({
-        batches,
-        stockMovements,
+        batches: allBatches,
+        stockMovements: allMovements,
         sales,
-        products,
+        products: allProducts,
         adjustments: inventoryAdjustments,
         startMs: dateBounds.startMs,
         endMs: dateBounds.endMs,
@@ -422,16 +430,23 @@ export const ReportsPage: React.FC = () => {
         defaultBranchId,
       }),
     [
-      batches,
-      stockMovements,
+      allBatches,
+      allMovements,
       sales,
-      products,
+      allProducts,
       inventoryAdjustments,
       dateBounds,
       branchFilterId,
       defaultBranchId,
     ]
   );
+
+  const hasCatalogRecords = allProducts.length > 0 || allBatches.length > 0;
+  const reconNotVerified =
+    reconciliation.pass && reconciliation.checkedBatchCount === 0 && hasCatalogRecords;
+  const reconEmpty =
+    reconciliation.pass && reconciliation.checkedBatchCount === 0 && !hasCatalogRecords;
+  const canExportReports = reportsReady && !reportsFailed && !reportsIncomplete && dateBounds.isValid;
 
   const auditLogsInRange = useMemo(
     () =>
@@ -445,6 +460,7 @@ export const ReportsPage: React.FC = () => {
   );
 
   const handleDownloadCsv = (filename: string, csv: string) => {
+    if (!canExportReports) return;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -481,30 +497,34 @@ export const ReportsPage: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             Asia/Kolkata (IST) business-day accounting ·{' '}
-            {reportsFailed
+            {reportsFailed || reportsIncomplete
               ? 'Live sync incomplete — totals temporarily unavailable'
               : !reportsReady
                 ? 'Loading pharmacy ledgers…'
-                : reconciliation.pass
-                  ? 'Stock ledger verified'
-                  : 'Stock discrepancy detected — review before filing'}
+                : reconEmpty
+                  ? 'No stock batches recorded yet'
+                  : reconNotVerified
+                    ? 'Stock reconciliation pending movement coverage'
+                    : reconciliation.pass
+                      ? 'Stock ledger verified'
+                      : 'Stock discrepancy detected — review before filing'}
           </p>
         </div>
 
         <div
           className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
-            reportsFailed
+            reportsFailed || reportsIncomplete
               ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : !reportsReady
+              : !reportsReady || reconEmpty || reconNotVerified
                 ? 'bg-slate-100 border-slate-200 text-slate-700'
                 : reconciliation.pass
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-red-50 border-red-200 text-red-800'
           }`}
         >
-          {reportsFailed ? (
+          {reportsFailed || reportsIncomplete ? (
             <ShieldAlert className="w-4 h-4 text-rose-600" />
-          ) : !reportsReady ? (
+          ) : !reportsReady || reconEmpty || reconNotVerified ? (
             <ClipboardList className="w-4 h-4 text-slate-500" />
           ) : reconciliation.pass ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -512,13 +532,17 @@ export const ReportsPage: React.FC = () => {
             <ShieldAlert className="w-4 h-4 text-red-600" />
           )}
           <span>
-            {reportsFailed
-              ? 'Sync Failed — Reconciliation Unavailable'
+            {reportsFailed || reportsIncomplete
+              ? 'Sync Incomplete — Reconciliation Unavailable'
               : !reportsReady
                 ? 'Loading Ledger Data…'
-                : reconciliation.pass
-                  ? `Stock Ledger Reconciled (${reconciliation.checkedBatchCount} batches)`
-                  : `${reconciliation.mismatches.length} Stock Mismatch(es)`}
+                : reconEmpty
+                  ? 'No Batches to Reconcile'
+                  : reconNotVerified
+                    ? 'No Batches Checked in Scope'
+                    : reconciliation.pass
+                      ? `Stock Ledger Reconciled (${reconciliation.checkedBatchCount} item batches)`
+                      : `${reconciliation.mismatches.length} Stock Mismatch(es)`}
           </span>
         </div>
       </div>
@@ -595,7 +619,8 @@ export const ReportsPage: React.FC = () => {
       )}
 
       {/* Primary Report Workspace Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-slate-200 pb-3">
+      <div className="relative">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-slate-200 pb-3 pr-8">
         <button
           type="button"
           onClick={() => setActiveTab('dashboard')}
@@ -674,9 +699,14 @@ export const ReportsPage: React.FC = () => {
           <span>Ledgers, Stock, Branches &amp; Audit</span>
         </button>
       </div>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 to-transparent sm:hidden"
+      />
+      </div>
 
       {/* Active Workspace */}
-      {reportsFailed ? (
+      {reportsFailed || reportsIncomplete ? (
         <div
           role="alert"
           className="bg-white border border-rose-200 rounded-2xl p-8 text-center space-y-3"
@@ -685,7 +715,7 @@ export const ReportsPage: React.FC = () => {
           <h2 className="text-base font-bold text-slate-900">Reports Unavailable</h2>
           <p className="text-xs text-slate-600 max-w-md mx-auto">
             {syncError?.message ||
-              'One or more required ledgers failed to load. Zero revenue and empty report totals are hidden until synchronization succeeds.'}
+              'One or more required ledgers failed to load or hit a partial sync limit. Totals and exports are paused until complete synchronization succeeds.'}
           </p>
           <button
             type="button"
@@ -694,6 +724,17 @@ export const ReportsPage: React.FC = () => {
           >
             Retry Sync
           </button>
+        </div>
+      ) : !dateBounds.isValid ? (
+        <div
+          role="alert"
+          className="bg-white border border-amber-200 rounded-2xl p-8 text-center space-y-2"
+        >
+          <ShieldAlert className="w-8 h-8 text-amber-600 mx-auto" />
+          <h2 className="text-base font-bold text-slate-900">Valid Date Range Required</h2>
+          <p className="text-xs text-slate-600 max-w-md mx-auto">
+            Reports and exports are disabled until a valid IST start and end date (start ≤ end) are selected.
+          </p>
         </div>
       ) : (
         <>

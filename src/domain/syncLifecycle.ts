@@ -2,6 +2,7 @@ export type CollectionLoadStatus =
   | 'loading'
   | 'loaded'
   | 'empty'
+  | 'incomplete'
   | 'permission_denied'
   | 'network_unavailable'
   | 'missing_index'
@@ -9,6 +10,15 @@ export type CollectionLoadStatus =
   | 'error';
 
 export type WorkspaceSyncStatus = CollectionLoadStatus;
+
+export interface CollectionSyncMeta {
+  complete: boolean;
+  truncated: boolean;
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+  pagesActive: number;
+  syncedAt: string | null;
+}
 
 export const CORE_WORKSPACE_COLLECTIONS = [
   'settings',
@@ -143,6 +153,7 @@ export function mapDiagnosticCodeToCollectionStatus(
 
 export function isCollectionFailureStatus(status: CollectionLoadStatus | undefined): boolean {
   return (
+    status === 'incomplete' ||
     status === 'permission_denied' ||
     status === 'network_unavailable' ||
     status === 'missing_index' ||
@@ -166,6 +177,19 @@ export function areCollectionsReady(
   return names.every((name) => {
     const status = collectionStates[name];
     return status === 'loaded' || status === 'empty';
+  });
+}
+
+export function areCollectionsComplete(
+  collectionStates: Record<string, CollectionLoadStatus>,
+  collectionMeta: Record<string, CollectionSyncMeta | undefined>,
+  names: readonly string[]
+): boolean {
+  if (!areCollectionsReady(collectionStates, names)) return false;
+  return names.every((name) => {
+    const meta = collectionMeta[name];
+    if (!meta) return true;
+    return meta.complete && !meta.truncated;
   });
 }
 
@@ -273,6 +297,9 @@ export function deriveWorkspaceSyncStatus(params: {
     }
     if (statuses.includes('network_unavailable')) {
       return { status: 'network_unavailable', failedCollections, isDataReady: false };
+    }
+    if (statuses.includes('incomplete')) {
+      return { status: 'incomplete', failedCollections, isDataReady: false };
     }
     return { status: 'error', failedCollections, isDataReady: false };
   }

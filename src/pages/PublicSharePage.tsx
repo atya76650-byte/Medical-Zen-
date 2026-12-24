@@ -68,13 +68,13 @@ export const PublicSharePage: React.FC = () => {
           } else if (
             code === 'unavailable' ||
             code.includes('unavailable') ||
-            msg.includes('starter tier') ||
+            msg.includes('temporarily unavailable') ||
             msg.includes('not active')
           ) {
             setServiceUnavailable(true);
             setFetchError(
               err?.message ||
-                'Shared invoice links require the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+                'Shared invoice links are temporarily unavailable. Please request a printed or PDF copy directly from the pharmacy.'
             );
           } else {
             setServiceUnavailable(false);

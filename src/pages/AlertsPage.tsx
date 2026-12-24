@@ -1279,7 +1279,9 @@ export const AlertsPage: React.FC = () => {
                             </div>
                             {alert.category === 'low_stock' || alert.category === 'out_of_stock' ? (
                               <div className="text-[11px] text-slate-500 mt-0.5">
-                                Min {alert.reorderThreshold} · Need +{alert.deficitUnits}
+                                {alert.deficitUnits === 0 && alert.currentStock === alert.reorderThreshold
+                                  ? `At reorder level (Min ${alert.reorderThreshold})`
+                                  : `Min ${alert.reorderThreshold} · Deficit +${alert.deficitUnits}`}
                               </div>
                             ) : (
                               <div className="text-[11px] text-slate-500 mt-0.5">

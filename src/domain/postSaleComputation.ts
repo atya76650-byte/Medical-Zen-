@@ -7,9 +7,11 @@ import type {
 } from '../types/pharmacy.ts';
 import {
   allocateDiscount,
+  computeKolkataDueDate,
   computeRoundOff,
   formatInvoiceNumber,
   getFinancialYear,
+  getKolkataDateString,
   isBatchExpired,
   reconcileSplitTenders,
 } from './rules.ts';
@@ -135,6 +137,10 @@ export interface PostSalePlanResult {
   paymentStatus?: 'paid' | 'partial' | 'credit';
   collectedPaise?: number;
   creditDuePaise?: number;
+  creditPaidPaise?: number;
+  creditRemainingPaise?: number;
+  creditDueDate?: string | null;
+  creditSettledAt?: 'now' | null;
   amountPaidPaise?: number;
   changePaise?: number;
   shareExpiresAt?: string;
@@ -211,12 +217,20 @@ export function shouldUseFirestoreSaleFallback(err: unknown): boolean {
   );
 }
 
+export interface PostSaleSettingsCreditConfig {
+  udhaarEnabled?: boolean;
+  allowNewCreditSales?: boolean;
+  defaultCreditLimitPaise?: number | null;
+  defaultCreditPeriodDays?: number | null;
+}
+
 export function computePostSaleTransactionPlan(params: {
   payload: PostSaleInput;
   member: PostSaleMembershipSnapshot | null;
   pharmacy: PostSalePharmacySnapshot | null;
   settingsDefaultBranchId: string | null;
   settingsDefaultSupplyState: string | null;
+  settingsCreditConfig?: PostSaleSettingsCreditConfig | null;
   existingSale: PostSaleExistingSaleSnapshot | null;
   customer: Record<string, unknown> | null;
   products: Map<string, Record<string, unknown>>;
@@ -230,6 +244,7 @@ export function computePostSaleTransactionPlan(params: {
     pharmacy,
     settingsDefaultBranchId,
     settingsDefaultSupplyState,
+    settingsCreditConfig,
     existingSale,
     customer,
     products,
@@ -580,30 +595,62 @@ export function computePostSaleTransactionPlan(params: {
   }
 
   let customerUpdate: PostSalePlanResult['customerUpdate'] = null;
+  let resolvedCreditDueDate: string | null = null;
+  if (paymentSummary.creditDuePaise > 0) {
+    if (settingsCreditConfig?.udhaarEnabled === false) {
+      throw new BackendCallError(
+        'failed-precondition',
+        'Udhaar (credit sales) is disabled in Pharmacy Settings.'
+      );
+    }
+    if (settingsCreditConfig?.allowNewCreditSales === false) {
+      throw new BackendCallError(
+        'failed-precondition',
+        'New credit sales are currently paused in Pharmacy Settings.'
+      );
+    }
+  }
   if (payload.customerId && customer) {
     const prevSpent = typeof customer.totalSpentPaise === 'number' ? customer.totalSpentPaise : 0;
     const prevCredit = typeof customer.creditBalancePaise === 'number' ? customer.creditBalancePaise : 0;
     const prevInvoices =
       typeof customer.totalInvoicesCount === 'number' ? customer.totalInvoicesCount : 0;
 
-    if (paymentSummary.creditDuePaise > 0 && customer.udhaarEnabled === false) {
-      throw new BackendCallError(
-        'failed-precondition',
-        'Udhaar (credit) is disabled for this customer. Enable it in Customers before selling on credit.'
-      );
-    }
-
-    if (
-      paymentSummary.creditDuePaise > 0 &&
-      typeof customer.creditLimitPaise === 'number' &&
-      customer.creditLimitPaise >= 0
-    ) {
-      if (prevCredit + paymentSummary.creditDuePaise > customer.creditLimitPaise) {
+    if (paymentSummary.creditDuePaise > 0) {
+      if (customer.udhaarEnabled === false) {
         throw new BackendCallError(
           'failed-precondition',
-          `Credit sale exceeds customer credit limit of ${customer.creditLimitPaise} paise.`
+          'Udhaar (credit) is disabled for this customer. Enable it in Customers before selling on credit.'
         );
       }
+
+      const effectiveLimitPaise =
+        typeof customer.creditLimitPaise === 'number'
+          ? customer.creditLimitPaise
+          : typeof settingsCreditConfig?.defaultCreditLimitPaise === 'number'
+            ? settingsCreditConfig.defaultCreditLimitPaise
+            : null;
+      if (effectiveLimitPaise !== null && effectiveLimitPaise >= 0) {
+        if (prevCredit + paymentSummary.creditDuePaise > effectiveLimitPaise) {
+          throw new BackendCallError(
+            'failed-precondition',
+            `Credit sale exceeds customer credit limit of ${effectiveLimitPaise} paise.`
+          );
+        }
+      }
+
+      const rawCreditDays =
+        typeof customer.creditPeriodDays === 'number' && Number.isFinite(customer.creditPeriodDays)
+          ? customer.creditPeriodDays
+          : typeof settingsCreditConfig?.defaultCreditPeriodDays === 'number' &&
+              Number.isFinite(settingsCreditConfig.defaultCreditPeriodDays)
+            ? settingsCreditConfig.defaultCreditPeriodDays
+            : 30;
+      const effectiveCreditDays = Math.max(0, Math.min(365, Math.round(rawCreditDays)));
+      resolvedCreditDueDate = computeKolkataDueDate(
+        getKolkataDateString(new Date(nowMs)),
+        effectiveCreditDays
+      );
     }
 
     customerUpdate = {
@@ -689,6 +736,10 @@ export function computePostSaleTransactionPlan(params: {
     paymentStatus: paymentSummary.paymentStatus === 'cancelled' ? 'credit' : paymentSummary.paymentStatus,
     collectedPaise: paymentSummary.collectedPaise,
     creditDuePaise: paymentSummary.creditDuePaise,
+    creditPaidPaise: 0,
+    creditRemainingPaise: paymentSummary.creditDuePaise,
+    creditDueDate: resolvedCreditDueDate,
+    creditSettledAt: paymentSummary.creditDuePaise === 0 ? 'now' : null,
     amountPaidPaise: paymentSummary.amountPaidPaise,
     changePaise: paymentSummary.changePaise,
     shareExpiresAt,

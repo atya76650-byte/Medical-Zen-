@@ -301,7 +301,7 @@ test('firestore.rules includes owner-only sale cancel invariants without let bin
   const rules = fs.readFileSync(rulesPath, 'utf8');
   assert.equal(/\blet\s+[a-zA-Z_]/.test(rules), false);
   for (const fnName of [
-    'isValidSaleCancelUpdate',
+    'isValidSaleCancelUpdateWithAffected',
     'isValidBatchSaleCancelRestore',
     'isValidNewSaleCancelInMovement',
     'isValidCustomerSaleCancelUpdate',

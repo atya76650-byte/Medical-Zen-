@@ -263,6 +263,7 @@ import {
   isTransientSyncDiagnosticCode,
   mapDiagnosticCodeToCollectionStatus,
   type CollectionLoadStatus,
+  type CollectionSyncMeta,
   type WorkspaceInitPhase,
   type WorkspaceSyncStatus,
 } from '../domain/syncLifecycle.ts';
@@ -327,7 +328,10 @@ interface PharmacyContextType extends AppState {
   dataSyncStatus: WorkspaceSyncStatus;
   workspaceInitPhase: WorkspaceInitPhase;
   collectionStates: Record<string, CollectionLoadStatus>;
+  collectionMeta: Record<string, CollectionSyncMeta>;
   failedCollections: string[];
+  incompleteCollections: string[];
+  cachedCollections: string[];
   lastSyncedAt: string | null;
   isDataReady: boolean;
   syncError: FirestoreSyncError | null;
@@ -795,6 +799,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [membershipsResolvedForUid, setMembershipsResolvedForUid] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   const [collectionStates, setCollectionStates] = useState<Record<string, CollectionLoadStatus>>({});
+  const [collectionMeta, setCollectionMeta] = useState<Record<string, CollectionSyncMeta>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<FirestoreSyncError | null>(null);
   const [lastMutationError, setLastMutationError] = useState<string | null>(null);
@@ -856,6 +861,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setGeneralItemMovements([]);
     setGeneralItemReturns([]);
     setCollectionStates({});
+    setCollectionMeta({});
     setLastSyncedAt(null);
   }, []);
 
@@ -1285,6 +1291,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       initialStates[name] = 'loading';
     }
     setCollectionStates(initialStates);
+    setCollectionMeta({});
     setLastSyncedAt(null);
     setDataLoading(true);
     setSyncError(null);
@@ -1320,9 +1327,20 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubs.forEach((u) => u());
     };
 
+    const makeMetaHandler = (collectionName: string) => (meta: CollectionSyncMeta) => {
+      if (tornDown) return;
+      setCollectionMeta((prev) => ({ ...prev, [collectionName]: meta }));
+      if (meta.truncated) {
+        updateStatus(collectionName, 'incomplete');
+      }
+    };
+
     const makeErrHandler = (collectionName: string) => (err: FirestoreSyncError) => {
       if (tornDown) return;
-      const status = mapDiagnosticCodeToCollectionStatus(err.diagnosticCode);
+      const status: CollectionLoadStatus =
+        err.code === 'resource-exhausted'
+          ? 'incomplete'
+          : mapDiagnosticCodeToCollectionStatus(err.diagnosticCode);
       updateStatus(collectionName, status);
       setSyncError((prev) => prev || err);
       if (
@@ -1380,7 +1398,8 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       subscribeSales(
         activePharmacyId,
         makeListHandler('sales', setSales),
-        makeErrHandler('sales')
+        makeErrHandler('sales'),
+        makeMetaHandler('sales')
       ),
       subscribeStockMovements(
         activePharmacyId,
@@ -1395,7 +1414,8 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       subscribeCustomers(
         activePharmacyId,
         makeListHandler('customers', setCustomers),
-        makeErrHandler('customers')
+        makeErrHandler('customers'),
+        makeMetaHandler('customers')
       ),
       subscribeCustomerPayments(
         activePharmacyId,
@@ -1880,6 +1900,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     setSyncError(null);
     setCollectionStates({});
+    setCollectionMeta({});
     setLastSyncedAt(null);
     if (res.membership) {
       const createdMembership = res.membership;
@@ -6268,7 +6289,16 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         dataSyncStatus: derivedWorkspaceSync.status,
         workspaceInitPhase,
         collectionStates,
+        collectionMeta,
         failedCollections: derivedWorkspaceSync.failedCollections,
+        incompleteCollections: requiredWorkspaceCollections.filter(
+          (name) =>
+            collectionStates[name] === 'incomplete' ||
+            collectionMeta[name]?.truncated === true
+        ),
+        cachedCollections: requiredWorkspaceCollections.filter(
+          (name) => collectionMeta[name]?.fromCache === true
+        ),
         lastSyncedAt,
         isDataReady: derivedWorkspaceSync.isDataReady,
         syncError,

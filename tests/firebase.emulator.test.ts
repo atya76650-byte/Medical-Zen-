@@ -333,27 +333,17 @@ describe('Medical Zen Firebase Local Emulator Suite (demo-medicalzen)', () => {
     ).data as { pharmacyId: string; success: boolean };
     pharmacyBId = pBRes.pharmacyId;
 
-    // Owner A invites Pharmacist A, Cashier A, and tempStaff
+    // Owner-only model: legacy staff invitation endpoints must remain disabled/rejected
     const inviteFn = httpsCallable(ownerASession.functions, 'inviteStaff');
-    await inviteFn({ pharmacyId: pharmacyAId, email: pharmacistAEmail, role: 'pharmacist' });
-    await inviteFn({ pharmacyId: pharmacyAId, email: cashierAEmail, role: 'cashier' });
-    await inviteFn({ pharmacyId: pharmacyAId, email: tempStaffEmail, role: 'cashier' });
-
-    // Staff claim invitations
-    const claimPharm = (await httpsCallable(pharmacistASession.functions, 'claimInvitations')({})).data as {
-      joinedPharmacies: string[];
-    };
-    assert.deepEqual(claimPharm.joinedPharmacies, [pharmacyAId]);
-
-    const claimCashier = (await httpsCallable(cashierASession.functions, 'claimInvitations')({})).data as {
-      joinedPharmacies: string[];
-    };
-    assert.deepEqual(claimCashier.joinedPharmacies, [pharmacyAId]);
-
-    const claimTemp = (await httpsCallable(tempStaffSession.functions, 'claimInvitations')({})).data as {
-      joinedPharmacies: string[];
-    };
-    assert.deepEqual(claimTemp.joinedPharmacies, [pharmacyAId]);
+    await assert.rejects(() =>
+      inviteFn({ pharmacyId: pharmacyAId, email: pharmacistAEmail, role: 'pharmacist' })
+    );
+    await assert.rejects(() =>
+      inviteFn({ pharmacyId: pharmacyAId, email: cashierAEmail, role: 'cashier' })
+    );
+    await assert.rejects(() =>
+      inviteFn({ pharmacyId: pharmacyAId, email: tempStaffEmail, role: 'cashier' })
+    );
 
     // Cashier cannot invite staff, change role, or remove member
     await assert.rejects(

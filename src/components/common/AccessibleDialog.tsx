@@ -13,6 +13,7 @@ interface AccessibleDialogProps {
   isPrintHost?: boolean;
   closeDisabled?: boolean;
   headerIcon?: React.ReactNode;
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -42,6 +43,7 @@ export const AccessibleDialog: React.FC<AccessibleDialogProps> = ({
   isPrintHost = false,
   closeDisabled = false,
   headerIcon,
+  initialFocusRef,
 }) => {
   const { t } = useI18n();
   const titleId = useId();
@@ -100,6 +102,10 @@ export const AccessibleDialog: React.FC<AccessibleDialogProps> = ({
 
     const timer = window.setTimeout(() => {
       if (!panelRef.current) return;
+      if (initialFocusRef?.current && panelRef.current.contains(initialFocusRef.current)) {
+        initialFocusRef.current.focus({ preventScroll: true });
+        return;
+      }
       if (!panelRef.current.contains(document.activeElement)) {
         const bodyFocusables = bodyRef.current ? getFocusableElements(bodyRef.current) : [];
         const target = bodyFocusables[0] || getFocusableElements(panelRef.current)[0] || panelRef.current;

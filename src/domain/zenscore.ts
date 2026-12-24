@@ -204,7 +204,24 @@ function computeSingleMonthZenScore(
     };
   }
 
-  // Require real operational records before awarding any score — never give an empty pharmacy 100!
+  // Exclude any month strictly before the pharmacy was created (IST)
+  const pharmacyCreatedMs =
+    params.pharmacy?.createdAt ? Date.parse(String(params.pharmacy.createdAt)) : NaN;
+  if (Number.isFinite(pharmacyCreatedMs)) {
+    const createdIstMonth = getKolkataDateString(new Date(pharmacyCreatedMs)).slice(0, 7);
+    const targetMonth = startStr.slice(0, 7);
+    if (targetMonth < createdIstMonth) {
+      return {
+        status: 'insufficient_data',
+        score: null,
+        dataCoveragePercent,
+        categories: [],
+        checklist: [],
+      };
+    }
+  }
+
+  // Require real operational records dated within THIS month before awarding any score
   const activeRecordsCount =
     summary.totalSoldLinesCount +
     params.customers.length +
@@ -212,11 +229,10 @@ function computeSingleMonthZenScore(
     (params.batches?.length || 0) +
     summary.operatingExpenseCount;
 
+  const hasMonthActivity =
+    summary.totalSoldLinesCount > 0 || summary.operatingExpenseCount > 0;
   const hasEnoughRecords =
-    activeRecordsCount >= 3 &&
-    (summary.totalSoldLinesCount > 0 ||
-      params.customers.length > 0 ||
-      summary.operatingExpenseCount > 0);
+    hasMonthActivity && activeRecordsCount >= 3;
 
   if (!hasEnoughRecords) {
     return {

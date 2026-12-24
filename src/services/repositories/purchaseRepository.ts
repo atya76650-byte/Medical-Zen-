@@ -180,7 +180,7 @@ export async function savePurchaseDraftRemote(
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Saving purchase drafts requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. No purchase draft was saved.'
+        'The purchase service is currently unavailable. No purchase draft was saved; please keep this tab open and try again.'
       );
     }
     throw err;
@@ -204,7 +204,7 @@ export async function postPurchaseRemote(payload: {
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Posting supplier GRN purchases requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. Use Catalogue intake to add stock batches directly.'
+        'The purchase posting service is currently unavailable. No GRN was posted; please try again shortly or use Catalogue intake to record stock batches.'
       );
     }
     throw err;
@@ -229,7 +229,7 @@ export async function upsertSupplierRemote(
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Creating or updating supplier records requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. No supplier record was saved.'
+        'The supplier service is currently unavailable. No supplier record was saved; please try again shortly.'
       );
     }
     throw err;
@@ -258,7 +258,7 @@ export async function recordSupplierPaymentRemote(
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Recording supplier payments requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. No payment was saved.'
+        'The supplier payment service is currently unavailable. No payment was saved; please try again shortly.'
       );
     }
     throw err;
@@ -292,7 +292,7 @@ export async function approveReorderDraftPosRemote(payload: {
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Generating draft purchase orders requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+        'The purchase order service is currently unavailable. No draft purchase orders were created; please try again shortly.'
       );
     }
     throw err;

@@ -270,3 +270,51 @@ test('answerZenPulseQuery returns exact numbers with zero prior-month baseline g
   const unknown = answerZenPulseQuery('tell me a joke', briefing);
   assert.equal(unknown.matched, false);
 });
+
+test('ZenPulse distinguishes today/आज/aaj and yesterday/कल/kal from selected picker date', () => {
+  const briefing = buildZenPulseBriefing({
+    selectedDateIst: '2026-12-20', // Older picker date
+    sales: [
+      makeSale({
+        saleId: 's_today',
+        totalPaise: 50000,
+        subtotalPaise: 50000,
+        collectedPaise: 50000,
+        amountPaidPaise: 50000,
+        createdAt: '2026-12-24T09:00:00+05:30', // Today IST
+      }),
+      makeSale({
+        saleId: 's_yesterday',
+        totalPaise: 30000,
+        subtotalPaise: 30000,
+        collectedPaise: 30000,
+        amountPaidPaise: 30000,
+        createdAt: '2026-12-23T09:00:00+05:30', // Yesterday IST
+      }),
+    ],
+    customers: [],
+    suppliers: [],
+    adjustments: [],
+    movements: [],
+    expenses: [],
+    batches: [],
+    referenceDate: REF_DATE,
+  });
+
+  const todayEn = answerZenPulseQuery('What was my revenue today?', briefing);
+  assert.equal(todayEn.intent, 'revenue_today');
+  assert.equal(todayEn.primaryValuePaise, 50000);
+  const todayHi = answerZenPulseQuery('आज मेरी बिक्री कितनी हुई?', briefing);
+  assert.equal(todayHi.intent, 'revenue_today');
+  assert.equal(todayHi.primaryValuePaise, 50000);
+  const todayHinglish = answerZenPulseQuery('aaj kitne bill bane', briefing);
+  assert.equal(todayHinglish.intent, 'invoices_today');
+  assert.equal(todayHinglish.primaryCount, 1);
+
+  const yestEn = answerZenPulseQuery('What was my revenue yesterday?', briefing);
+  assert.equal(yestEn.intent, 'revenue_yesterday');
+  assert.equal(yestEn.primaryValuePaise, 30000);
+
+  const weekAns = answerZenPulseQuery('What was my revenue this week?', briefing);
+  assert.equal(weekAns.calculationHi.includes('minus'), false);
+});

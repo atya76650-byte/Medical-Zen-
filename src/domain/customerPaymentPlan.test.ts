@@ -185,7 +185,7 @@ test('buildCustomerPaymentDocId and firestore.rules support validated atomic cus
   assert.match(rules, /function isValidCustomerPaymentUpdate\(/);
   assert.match(rules, /function isValidNewCustomerPayment\(/);
   assert.match(rules, /function isValidNewCustomerPaymentLedgerEntry\(/);
-  assert.match(rules, /function isValidSaleCreditSettlementUpdate\(/);
+  assert.match(rules, /function isValidSaleCreditSettlementUpdateWithAffected\(/);
 
   const salesRepo = fs.readFileSync(
     path.resolve(process.cwd(), 'src/services/repositories/salesRepository.ts'),

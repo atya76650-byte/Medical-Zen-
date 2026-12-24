@@ -28,6 +28,9 @@ export function parseRupeesToPaise(input: string | number): number {
 
 // Display with ₹ and Indian numbering system (e.g., ₹1,23,456.00)
 export function formatPaise(paise: number, includeSymbol: boolean = true): string {
+  if (typeof paise !== 'number' || !Number.isFinite(paise)) {
+    return 'Unavailable';
+  }
   const isNegative = paise < 0;
   const absPaise = Math.abs(Math.round(paise));
   const rupees = Math.floor(absPaise / 100);

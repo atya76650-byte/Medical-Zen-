@@ -543,7 +543,8 @@ export function buildProfitAndDashboardPdfContent(params: {
   lines.push(`MTD Sales: Rs. ${moneyAscii(metrics.monthlySalesPaise)} (${metrics.monthlyBillCount} bills) | Period Net Sales: Rs. ${moneyAscii(metrics.periodNetSalesInclTaxPaise)}`);
   lines.push(`Collections -> Cash: Rs. ${moneyAscii(metrics.cashCollectedPaise)} | UPI: Rs. ${moneyAscii(metrics.upiCollectedPaise)} | Card: Rs. ${moneyAscii(metrics.cardCollectedPaise)} | Bank: Rs. ${moneyAscii(metrics.bankTransferCollectedPaise)}`);
   lines.push(`Receivable Credit (Udhar) Bal: Rs. ${moneyAscii(metrics.creditOutstandingPaise)} | Supplier Payable Bal: Rs. ${moneyAscii(metrics.supplierOutstandingPaise)}`);
-  lines.push(`Active Stock Cost: Rs. ${moneyAscii(metrics.currentStockCostValuationPaise)} | Near-Exp 30d: Rs. ${moneyAscii(metrics.nearExpiry30CostPaise)} | Expired/Written-Off Loss: Rs. ${moneyAscii(metrics.expiredStockLossTotalPaise)}`);
+  lines.push(`Active Stock Cost: Rs. ${moneyAscii(metrics.currentStockCostValuationPaise)} | Selling: Rs. ${moneyAscii(metrics.currentStockSellingValuationPaise)} | MRP: Rs. ${moneyAscii(metrics.currentStockMrpValuationPaise)}${metrics.mrpValuationComplete ? '' : ` (incomplete: ${metrics.missingMrpBatchCount} missing)`}`);
+  lines.push(`Near-Exp 30d (${metrics.nearExpiry30BatchCount} batches): Rs. ${moneyAscii(metrics.nearExpiry30CostPaise)} | Near-Exp 60d (${metrics.nearExpiry60BatchCount} batches): Rs. ${moneyAscii(metrics.nearExpiry60CostPaise)} | Expired/Write-Off: Rs. ${moneyAscii(metrics.expiredStockLossTotalPaise)}`);
   lines.push('-'.repeat(86));
   lines.push('PROFIT & LOSS WATERFALL (UNAUDITED MANAGEMENT SUMMARY)');
   lines.push(`  Gross Sales (Before Discount, Incl. Tax) : Rs. ${padLeft(moneyAscii(pnl.grossSalesInclTaxPaise), 15)}`);

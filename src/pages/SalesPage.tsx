@@ -31,6 +31,7 @@ import {
   downloadPdfFile,
 } from '../lib/pdfExport.ts';
 import { useI18n } from '../i18n/index.tsx';
+import { AccessibleDialog } from '../components/common/AccessibleDialog.tsx';
 import { PrintPreviewModal } from '../components/printing/PrintPreviewModal.tsx';
 import {
   buildPrintDocumentFromCustomerPayment,
@@ -90,16 +91,9 @@ export const SalesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
   const requestedFilter = searchParams.get('filter');
-  const [activeTab, setActiveTabState] = useState<'invoices' | 'customers' | 'returns'>(() =>
-    requestedTab === 'customers' || requestedTab === 'returns' ? requestedTab : 'invoices'
-  );
-  useEffect(() => {
-    if (requestedTab === 'customers' || requestedTab === 'returns' || requestedTab === 'invoices') {
-      setActiveTabState(requestedTab);
-    }
-  }, [requestedTab]);
+  const activeTab: 'invoices' | 'customers' | 'returns' =
+    requestedTab === 'customers' || requestedTab === 'returns' ? requestedTab : 'invoices';
   const setActiveTab = (tab: 'invoices' | 'customers' | 'returns') => {
-    setActiveTabState(tab);
     const next = new URLSearchParams(searchParams);
     if (tab === 'invoices') next.delete('tab');
     else next.set('tab', tab);
@@ -2328,24 +2322,28 @@ export const SalesPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
+                  disabled={
+                    payAllocationStrategy === 'selected' && paySelectedSaleIds.length === 0
+                  }
                   onClick={() => {
-                    const selectedTotal = paymentTargetOpenSales
-                      .filter((s) => paySelectedSaleIds.includes(s.saleId))
-                      .reduce(
-                        (sum, s) =>
-                          sum +
-                          (typeof s.creditRemainingPaise === 'number'
-                            ? s.creditRemainingPaise
-                            : Math.max(0, (s.creditDuePaise || 0) - (s.creditPaidPaise || 0))),
-                        0
-                      );
-                    const amt =
-                      payAllocationStrategy === 'selected' && selectedTotal > 0
-                        ? selectedTotal
-                        : paymentTarget.creditBalancePaise;
-                    setPayAmount((amt / 100).toFixed(2));
+                    if (payAllocationStrategy === 'selected') {
+                      if (paySelectedSaleIds.length === 0) return;
+                      const selectedTotal = paymentTargetOpenSales
+                        .filter((s) => paySelectedSaleIds.includes(s.saleId))
+                        .reduce(
+                          (sum, s) =>
+                            sum +
+                            (typeof s.creditRemainingPaise === 'number'
+                              ? s.creditRemainingPaise
+                              : Math.max(0, (s.creditDuePaise || 0) - (s.creditPaidPaise || 0))),
+                          0
+                        );
+                      setPayAmount((Math.max(0, selectedTotal) / 100).toFixed(2));
+                      return;
+                    }
+                    setPayAmount((paymentTarget.creditBalancePaise / 100).toFixed(2));
                   }}
-                  className="text-[11px] font-bold text-teal-700 hover:underline shrink-0 min-h-[36px] px-1"
+                  className="text-[11px] font-bold text-teal-700 hover:underline disabled:text-slate-400 disabled:no-underline disabled:cursor-not-allowed shrink-0 min-h-[36px] px-1"
                 >
                   Clear Dues
                 </button>
@@ -2369,11 +2367,26 @@ export const SalesPage: React.FC = () => {
                             type="checkbox"
                             checked={checked}
                             onChange={(e) => {
-                              setPaySelectedSaleIds((prev) =>
-                                e.target.checked
-                                  ? [...prev, s.saleId]
-                                  : prev.filter((id) => id !== s.saleId)
-                              );
+                              const nextIds = e.target.checked
+                                ? [...paySelectedSaleIds, s.saleId]
+                                : paySelectedSaleIds.filter((id) => id !== s.saleId);
+                              setPaySelectedSaleIds(nextIds);
+                              if (payAllocationStrategy === 'selected') {
+                                const nextTotal = paymentTargetOpenSales
+                                  .filter((item) => nextIds.includes(item.saleId))
+                                  .reduce(
+                                    (sum, item) =>
+                                      sum +
+                                      (typeof item.creditRemainingPaise === 'number'
+                                        ? item.creditRemainingPaise
+                                        : Math.max(
+                                            0,
+                                            (item.creditDuePaise || 0) - (item.creditPaidPaise || 0)
+                                          )),
+                                    0
+                                  );
+                                setPayAmount(nextTotal > 0 ? (nextTotal / 100).toFixed(2) : '');
+                              }
                             }}
                             className="w-3.5 h-3.5 accent-teal-700"
                           />
@@ -2678,27 +2691,24 @@ export const SalesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Create Sales Return Modal */}
-      {isCreateReturnOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl p-6 border border-slate-200 space-y-4 text-xs max-h-[92dvh] overflow-y-auto pb-safe sm:pb-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Record Sales Return (Credit Note)</h3>
-                <p className="text-slate-500">
-                  Items are capped at remaining returnable quantities and enter Pending Inspection before any shelf restock.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close return modal"
-                onClick={() => setIsCreateReturnOpen(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+      {/* Create Sales Return Modal (AccessibleDialog: focus trap, Escape, restore focus, dirty guard) */}
+      <AccessibleDialog
+        open={isCreateReturnOpen}
+        closeDisabled={isSubmittingReturn}
+        onClose={() => {
+          if (isSubmittingReturn) return;
+          const isDirty =
+            Boolean(returnSaleId) ||
+            Boolean(returnReason.trim()) ||
+            Object.values(returnQtyByKey).some((q) => q > 0);
+          if (isDirty && !window.confirm('Discard unsaved sales return details?')) return;
+          setIsCreateReturnOpen(false);
+        }}
+        title="Record Sales Return (Credit Note)"
+        subtitle="Items are capped at remaining returnable quantities and enter Pending Inspection before any shelf restock."
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4 text-xs">
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>
@@ -2861,8 +2871,16 @@ export const SalesPage: React.FC = () => {
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsCreateReturnOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold min-h-[42px]"
+                  disabled={isSubmittingReturn}
+                  onClick={() => {
+                    const isDirty =
+                      Boolean(returnSaleId) ||
+                      Boolean(returnReason.trim()) ||
+                      Object.values(returnQtyByKey).some((q) => q > 0);
+                    if (isDirty && !window.confirm('Discard unsaved sales return details?')) return;
+                    setIsCreateReturnOpen(false);
+                  }}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold min-h-[42px] disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -2875,9 +2893,8 @@ export const SalesPage: React.FC = () => {
                 </button>
               </div>
             </form>
-          </div>
         </div>
-      )}
+      </AccessibleDialog>
 
       {/* Inspect & Approve Return Modal */}
       {inspectTarget && (

@@ -85,9 +85,10 @@ export const BusinessDashboardPanel: React.FC<BusinessDashboardPanelProps> = ({
       ['Posted Purchases (Period)', (metrics.purchaseTotalsPaise / 100).toFixed(2), `${metrics.purchaseCount} GRNs`],
       ['Live Supplier Outstanding Payable', (metrics.supplierOutstandingPaise / 100).toFixed(2), 'Total active supplier payable'],
       ['Active Stock Cost Valuation', (metrics.currentStockCostValuationPaise / 100).toFixed(2), `${metrics.activeStockUnits} base units`],
-      ['Active Stock MRP Valuation', (metrics.currentStockMrpValuationPaise / 100).toFixed(2), ''],
-      ['Near-Expiry 30d Cost Exposure', (metrics.nearExpiry30CostPaise / 100).toFixed(2), `${metrics.nearExpiryBatchCount} batches within 60d`],
-      ['Near-Expiry 60d Cost Exposure', (metrics.nearExpiry60CostPaise / 100).toFixed(2), ''],
+      ['Active Stock Selling Valuation', (metrics.currentStockSellingValuationPaise / 100).toFixed(2), 'At selling price'],
+      ['Active Stock MRP Valuation', (metrics.currentStockMrpValuationPaise / 100).toFixed(2), metrics.mrpValuationComplete ? 'Complete MRP data' : `Incomplete (${metrics.missingMrpBatchCount} batch(es) missing MRP)`],
+      ['Near-Expiry 30d Cost Exposure', (metrics.nearExpiry30CostPaise / 100).toFixed(2), `${metrics.nearExpiry30BatchCount} batches within 30d`],
+      ['Near-Expiry 60d Cost Exposure', (metrics.nearExpiry60CostPaise / 100).toFixed(2), `${metrics.nearExpiry60BatchCount} batches within 60d`],
       ['Expired + Written-Off Stock Loss', (metrics.expiredStockLossTotalPaise / 100).toFixed(2), `On-hand expired ${(metrics.expiredOnHandCostPaise / 100).toFixed(2)} + write-offs ${(metrics.writtenOffLossInPeriodPaise / 100).toFixed(2)}`],
     ];
     onDownloadCsv(`medical-zen-dashboard-${rangeLabel.replace(/\s+/g, '_')}.csv`, buildSafeCsv(headers, rows, true));
@@ -309,15 +310,19 @@ export const BusinessDashboardPanel: React.FC<BusinessDashboardPanelProps> = ({
                 {formatPaise(metrics.currentStockCostValuationPaise)}
               </div>
               <div className="text-[10px] text-slate-500 tabular-nums">
-                MRP: {formatPaise(metrics.currentStockMrpValuationPaise)}
+                Selling: {formatPaise(metrics.currentStockSellingValuationPaise)} · MRP:{' '}
+                {formatPaise(metrics.currentStockMrpValuationPaise)}
+                {!metrics.mrpValuationComplete && (
+                  <span className="text-amber-700 font-semibold"> ({metrics.missingMrpBatchCount} missing MRP)</span>
+                )}
               </div>
             </div>
             <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-              <div className="text-[11px] text-amber-800">Near-Expiry ≤ 30d</div>
+              <div className="text-[11px] text-amber-800">Near-Expiry ≤ 30d ({metrics.nearExpiry30BatchCount})</div>
               <div className="font-bold text-amber-900 tabular-nums mt-0.5">
                 {formatPaise(metrics.nearExpiry30CostPaise)}
               </div>
-              <div className="text-[10px] text-amber-700">60d: {formatPaise(metrics.nearExpiry60CostPaise)}</div>
+              <div className="text-[10px] text-amber-700">60d ({metrics.nearExpiry60BatchCount}): {formatPaise(metrics.nearExpiry60CostPaise)}</div>
             </div>
             <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 sm:col-span-2">
               <div className="text-[11px] text-red-800 font-semibold">

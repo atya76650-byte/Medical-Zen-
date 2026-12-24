@@ -19,11 +19,15 @@ import {
   buildDiagnosticRef,
   sanitizeCollectionLabel,
   type CollectionLoadStatus,
+  type CollectionSyncMeta,
   type WorkspaceSyncStatus,
 } from '../../domain/syncLifecycle.ts';
-import { collectAllPages, mergeUniqueRecords } from '../../domain/pagination.ts';
+import {
+  collectAllPages,
+  createPagedSubscriptionController,
+} from '../../domain/pagination.ts';
 
-export type { CollectionLoadStatus, WorkspaceSyncStatus };
+export type { CollectionLoadStatus, CollectionSyncMeta, WorkspaceSyncStatus };
 
 export type FirestoreSyncDiagnosticCode =
   | 'AUTHENTICATION_REQUIRED'
@@ -321,9 +325,11 @@ export async function fetchAllPaginatedDocs<T extends Record<string, unknown>>(
 }
 
 /**
- * Live tenant-scoped subscription that uses 1 snapshot listener for normal pharmacies
- * (<= pageSize docs) and automatically cursor-pages the remaining records whenever
- * the first page is full — eliminating silent limit(N) truncation without extra indexes.
+ * Live tenant-scoped subscription using bounded cursor-chained snapshot listeners.
+ * Normal pharmacies (<= pageSize docs) use 1 listener; larger collections keep every
+ * page live up to maxLivePages, re-anchor automatically on boundary inserts/deletes,
+ * deduplicate by document ID, and explicitly report truncated/incomplete syncs instead
+ * of publishing partial merges as complete.
  */
 export function subscribeAllByPharmacy<T extends Record<string, unknown>>(
   collectionName: string,
@@ -333,58 +339,73 @@ export function subscribeAllByPharmacy<T extends Record<string, unknown>>(
   onError: (err: FirestoreSyncError) => void,
   options?: {
     pageSize?: number;
+    maxLivePages?: number;
     maxPages?: number;
     forceDocId?: boolean;
     sort?: (items: T[]) => T[];
+    onMeta?: (meta: CollectionSyncMeta) => void;
   }
 ): () => void {
   const safeLabel = sanitizeCollectionLabel(`${collectionName}?pharmacyId=${pharmacyId}`);
   const pageSize = Math.max(1, Math.min(500, options?.pageSize ?? 500));
-  const maxPages = Math.max(1, options?.maxPages ?? 40);
-  const firstPageQuery = query(
-    collection(db, collectionName),
-    where('pharmacyId', '==', pharmacyId),
-    orderBy(documentId()),
-    limit(pageSize)
-  );
+  const maxLivePages = Math.max(1, Math.min(20, options?.maxLivePages ?? 12));
+  const maxPages = Math.max(maxLivePages, options?.maxPages ?? 40);
 
-  let cancelled = false;
-  let expansionSeq = 0;
+  return createPagedSubscriptionController<T, QueryDocumentSnapshot<DocumentData>>({
+    pageSize,
+    maxLivePages,
+    maxPages,
+    getId: (item) => String(item[idField] ?? ''),
+    subscribePage: (_pageIndex, anchorCursor, size, onPageSnapshot, onPageError) => {
+      const pageQuery = anchorCursor
+        ? query(
+            collection(db, collectionName),
+            where('pharmacyId', '==', pharmacyId),
+            orderBy(documentId()),
+            startAfter(anchorCursor),
+            limit(size)
+          )
+        : query(
+            collection(db, collectionName),
+            where('pharmacyId', '==', pharmacyId),
+            orderBy(documentId()),
+            limit(size)
+          );
 
-  const emit = (rows: T[]) => {
-    if (cancelled) return;
-    onData(options?.sort ? options.sort(rows) : rows);
-  };
-
-  const unsub = onSnapshot(
-    firstPageQuery,
-    (snapshot) => {
-      if (cancelled) return;
-      const firstPageItems = snapshot.docs.map((d) =>
-        normalizeDocData<T>(d.id, d.data(), idField, { forceDocId: options?.forceDocId })
+      return onSnapshot(
+        pageQuery,
+        (snapshot) => {
+          const items = snapshot.docs.map((d) =>
+            normalizeDocData<T>(d.id, d.data(), idField, { forceDocId: options?.forceDocId })
+          );
+          const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+          onPageSnapshot({
+            items,
+            lastCursor: lastDoc,
+            lastCursorId: lastDoc ? lastDoc.id : null,
+            hasMore: snapshot.docs.length === size && lastDoc !== null,
+            fromCache: snapshot.metadata?.fromCache === true,
+            hasPendingWrites: snapshot.metadata?.hasPendingWrites === true,
+          });
+        },
+        (error) => {
+          onPageError(error);
+        }
       );
-
-      if (snapshot.docs.length < pageSize) {
-        expansionSeq += 1;
-        emit(firstPageItems);
-        return;
-      }
-
-      const lastFirstDoc = snapshot.docs[snapshot.docs.length - 1];
-      const currentSeq = ++expansionSeq;
-
-      void collectAllPages<T, QueryDocumentSnapshot<DocumentData>>({
-        pageSize,
-        maxPages: Math.max(1, maxPages - 1),
+    },
+    fetchOverflowPages: async (anchorCursor, size, remainingPages) =>
+      collectAllPages<T, QueryDocumentSnapshot<DocumentData>>({
+        pageSize: size,
+        maxPages: remainingPages,
         getId: (item) => String(item[idField] ?? ''),
-        fetchPage: async (cursor, size) => {
-          const anchor = cursor ?? lastFirstDoc;
+        fetchPage: async (cursor, pageLimit) => {
+          const anchor = cursor ?? anchorCursor;
           const tailQuery = query(
             collection(db, collectionName),
             where('pharmacyId', '==', pharmacyId),
             orderBy(documentId()),
             startAfter(anchor),
-            limit(size)
+            limit(pageLimit)
           );
           const tailSnap = await getDocs(tailQuery);
           const tailItems = tailSnap.docs.map((d) =>
@@ -394,40 +415,36 @@ export function subscribeAllByPharmacy<T extends Record<string, unknown>>(
           return {
             items: tailItems,
             nextCursor: nextAnchor,
-            hasMore: tailSnap.docs.length === size && nextAnchor !== null,
+            hasMore: tailSnap.docs.length === pageLimit && nextAnchor !== null,
           };
         },
-      })
-        .then((tail) => {
-          if (cancelled || currentSeq !== expansionSeq) return;
-          const merged = mergeUniqueRecords(
-            firstPageItems,
-            tail.items,
-            (item) => String(item[idField] ?? '')
-          );
-          if (tail.truncated) {
-            console.warn(
-              '[Medical Zen Sync Warning]',
-              JSON.stringify({ collection: safeLabel, truncated: true, count: merged.length })
-            );
-          }
-          emit(merged);
-        })
-        .catch((err) => {
-          if (cancelled || currentSeq !== expansionSeq) return;
-          onError(buildSyncError(err, OperationType.LIST, safeLabel));
-        });
+      }),
+    onData: (rows, meta) => {
+      options?.onMeta?.(meta);
+      onData(options?.sort ? options.sort(rows) : rows);
     },
-    (error) => {
-      if (cancelled) return;
-      onError(buildSyncError(error, OperationType.LIST, safeLabel));
-    }
-  );
-
-  return () => {
-    cancelled = true;
-    expansionSeq += 1;
-    unsub();
-  };
+    onTruncated: (partialCount, meta) => {
+      options?.onMeta?.(meta);
+      console.warn(
+        '[Medical Zen Sync Warning]',
+        JSON.stringify({ collection: safeLabel, truncated: true, count: partialCount })
+      );
+      onError({
+        code: 'resource-exhausted',
+        diagnosticCode: 'FIRESTORE_UNKNOWN_ERROR',
+        diagnosticRef: buildDiagnosticRef('TRUN', 'LIST', safeLabel),
+        collection: safeLabel,
+        message: `Incomplete data loaded for ${safeLabel} (exceeded safe page limit). Reports may be unavailable until narrowed or synced.`,
+        path: safeLabel,
+        operationType: OperationType.LIST,
+        isPermissionDenied: false,
+        isOffline: false,
+      });
+    },
+    onError: (err) => {
+      onError(buildSyncError(err, OperationType.LIST, safeLabel));
+    },
+  });
 }
+
 

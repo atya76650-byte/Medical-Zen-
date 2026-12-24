@@ -431,7 +431,7 @@ export const PharmacyOnboarding: React.FC = () => {
                     Already using another software? Import your existing data.
                   </strong>
                   <span className="text-teal-900/80 block mt-0.5">
-                    Open EasySwitch right after creating your pharmacy to bring in CSV/XLSX exports from EasySol, Marg ERP, Vyapar, myBillBook, or Excel.
+                    {t('onboarding.easyswitchPrompt')}
                   </span>
                 </span>
               </label>

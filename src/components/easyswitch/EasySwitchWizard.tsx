@@ -257,6 +257,7 @@ export const EasySwitchWizard: React.FC = () => {
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
       }
+      const blockedRowCount = validationReport.totalRows - candidates.length;
       const record: EasySwitchHistoryRecord = {
         importId: validationReport.importId,
         pharmacyId,
@@ -268,7 +269,7 @@ export const EasySwitchWizard: React.FC = () => {
         completedAt: new Date().toISOString(),
         totalRows: validationReport.totalRows,
         importedCount: 0,
-        skippedCount: validationReport.totalRows,
+        skippedCount: Math.max(0, blockedRowCount - validationReport.errorCount),
         failedCount: validationReport.errorCount,
         status: 'dry_run',
         importedFingerprints: [],
@@ -276,7 +277,7 @@ export const EasySwitchWizard: React.FC = () => {
         rollbackEligible: false,
         errorSample: !categoryDef.firestoreSupportedDirectly
           ? categoryDef.backendNote || 'Validated in dry-run reconciliation mode.'
-          : null,
+          : `${candidates.length} eligible row(s) ready for import; ${validationReport.errorCount} blocked by validation errors.`,
       };
       const updated = [record, ...history].slice(0, 25);
       saveEasySwitchHistory(pharmacyId, updated);
@@ -1326,18 +1327,34 @@ export const EasySwitchWizard: React.FC = () => {
                   </p>
                 </div>
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200">
-                  <p className="text-amber-900">Skipped / Dry-run</p>
+                  <p className="text-amber-900">
+                    {activeResult.dryRun ? 'Skipped (duplicates)' : 'Skipped'}
+                  </p>
                   <p className="text-xl font-bold text-amber-950 tabular-nums mt-0.5">
                     {activeResult.skippedCount.toLocaleString('en-IN')}
                   </p>
                 </div>
                 <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200">
-                  <p className="text-rose-800">Failed / Blocked</p>
+                  <p className="text-rose-800">
+                    {activeResult.dryRun ? 'Blocked (errors)' : 'Failed / Blocked'}
+                  </p>
                   <p className="text-xl font-bold text-rose-900 tabular-nums mt-0.5">
                     {activeResult.failedCount.toLocaleString('en-IN')}
                   </p>
                 </div>
               </div>
+              {activeResult.dryRun && (
+                <p className="text-xs text-slate-600 tabular-nums">
+                  Eligible for live import:{' '}
+                  <strong className="text-slate-900">
+                    {Math.max(
+                      0,
+                      activeResult.totalRows - activeResult.skippedCount - activeResult.failedCount
+                    ).toLocaleString('en-IN')}
+                  </strong>{' '}
+                  of {activeResult.totalRows.toLocaleString('en-IN')} row(s) (0 records written during dry-run).
+                </p>
+              )}
 
               {activeResult.errorSample && (
                 <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">

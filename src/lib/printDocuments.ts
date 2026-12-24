@@ -80,12 +80,26 @@ export interface PrintableDocument {
 
 function resolveBranding(pharmacy: Pharmacy | null) {
   const b = pharmacy?.invoiceBranding;
+  const cleanPart = (val: string | null | undefined) => {
+    const trimmed = typeof val === 'string' ? val.trim() : '';
+    return trimmed && trimmed.toLowerCase() !== 'undefined' && trimmed.toLowerCase() !== 'null'
+      ? trimmed
+      : '';
+  };
+  const addressParts = [
+    cleanPart(pharmacy?.addressLine),
+    cleanPart(pharmacy?.city),
+    cleanPart(pharmacy?.state),
+  ].filter(Boolean);
+  const pincode = cleanPart(pharmacy?.pincode);
+  const formattedAddress =
+    addressParts.length > 0
+      ? `${addressParts.join(', ')}${pincode ? ` - ${pincode}` : ''}`
+      : pincode || '';
   return {
     pharmacyName: pharmacy?.name || 'Medical Zen Pharmacy',
     tagline: b?.tagline || null,
-    address: pharmacy
-      ? `${pharmacy.addressLine}, ${pharmacy.city}, ${pharmacy.state} - ${pharmacy.pincode}`
-      : 'India',
+    address: pharmacy ? formattedAddress : 'India',
     phone: pharmacy?.phone || '',
     gstin: pharmacy?.gstin || null,
     drugLicenceNo: pharmacy?.drugLicenceNo || null,

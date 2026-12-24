@@ -69,6 +69,7 @@ export interface ZenPulseDayMetrics {
 export interface ZenPulseBriefing {
   selectedDateIst: string; // YYYY-MM-DD (defaults to yesterday IST)
   todayIst: string;
+  yesterdayIst: string;
   generatedAtIso: string;
   ownerGreetingEn: string;
   ownerGreetingHi: string;
@@ -76,6 +77,8 @@ export interface ZenPulseBriefing {
   hasAnyBusinessData: boolean;
   hasSyncIssues: boolean;
   dayMetrics: ZenPulseDayMetrics;
+  todayMetrics: ZenPulseDayMetrics;
+  yesterdayMetrics: ZenPulseDayMetrics;
   weekSummary: {
     bounds: ZenShieldDateBounds;
     revenuePaise: number | null;
@@ -121,13 +124,16 @@ export interface ZenPulseBriefing {
 }
 
 export type ZenPulseQueryIntent =
+  | 'revenue_today'
   | 'revenue_yesterday'
   | 'revenue_week'
   | 'revenue_month'
   | 'outstanding_receivables'
   | 'expenses_month'
+  | 'expenses_today'
   | 'expenses_yesterday'
   | 'invoices_week'
+  | 'invoices_today'
   | 'invoices_yesterday'
   | 'month_comparison'
   | 'reconciliation'
@@ -269,16 +275,25 @@ function computeSingleDayFlows(
 export function buildZenPulseBriefing(params: ZenPulseInputParams): ZenPulseBriefing {
   const referenceDate = params.referenceDate || new Date();
   const todayIst = getKolkataDateString(referenceDate);
+  const yesterdayIst = getYesterdayIstDateString(referenceDate);
   const selectedDateIst =
     params.selectedDateIst && getIstDateBoundsForSingleDay(params.selectedDateIst).valid
       ? params.selectedDateIst
-      : getYesterdayIstDateString(referenceDate);
+      : yesterdayIst;
 
   const selectedRefDate = computeDateReferenceFromIst(selectedDateIst, referenceDate);
 
-  // 1. Selected Day (default: yesterday IST)
+  // 1. Selected Day (default: yesterday IST) plus explicit clock-anchored Today & Yesterday IST
   const dayResult = computeSingleDayFlows(selectedDateIst, params);
   const ds = dayResult.summary;
+  const todayResult =
+    todayIst === selectedDateIst ? dayResult : computeSingleDayFlows(todayIst, params);
+  const yesterdayResult =
+    yesterdayIst === selectedDateIst
+      ? dayResult
+      : yesterdayIst === todayIst
+        ? todayResult
+        : computeSingleDayFlows(yesterdayIst, params);
 
   // 2. 7-Day Window ending on selectedDateIst (compared with preceding 7 days)
   const weekBounds = resolveZenShieldDateRange('7days', undefined, undefined, selectedRefDate);
@@ -577,24 +592,32 @@ export function buildZenPulseBriefing(params: ZenPulseInputParams): ZenPulseBrie
       (monthSummaryData.unreconciledCount ?? 0) + (monthSummaryData.discrepanciesCount ?? 0),
   };
 
+  const toDayMetrics = (
+    dateIst: string,
+    res: { summary: ZenShieldSummary; invoicesCount: number }
+  ): ZenPulseDayMetrics => ({
+    dateIst,
+    revenuePaise: res.summary.revenuePaise,
+    completedInvoicesCount: res.summary.availability.sales ? res.invoicesCount : null,
+    amountCollectedPaise: res.summary.cashCollectionPaise,
+    operatingExpensesPaise: res.summary.operatingExpensesPaise,
+    grossProfitPaise: res.summary.grossProfitPaise,
+    costCoverageStatus: res.summary.costCoverageStatus,
+  });
+
   return {
     selectedDateIst,
     todayIst,
+    yesterdayIst,
     generatedAtIso: referenceDate.toISOString(),
     ownerGreetingEn: greeting.en,
     ownerGreetingHi: greeting.hi,
     isOffline: Boolean(params.isOffline),
     hasAnyBusinessData,
     hasSyncIssues,
-    dayMetrics: {
-      dateIst: selectedDateIst,
-      revenuePaise: ds.revenuePaise,
-      completedInvoicesCount: ds.availability.sales ? dayResult.invoicesCount : null,
-      amountCollectedPaise: ds.cashCollectionPaise,
-      operatingExpensesPaise: ds.operatingExpensesPaise,
-      grossProfitPaise: ds.grossProfitPaise,
-      costCoverageStatus: ds.costCoverageStatus,
-    },
+    dayMetrics: toDayMetrics(selectedDateIst, dayResult),
+    todayMetrics: toDayMetrics(todayIst, todayResult),
+    yesterdayMetrics: toDayMetrics(yesterdayIst, yesterdayResult),
     weekSummary: {
       bounds: weekBounds,
       revenuePaise: weekSummaryData.revenuePaise,
@@ -671,11 +694,16 @@ export function classifyZenPulseIntent(question: string): ZenPulseQueryIntent {
     return 'gross_profit';
   }
 
+  const isTodayRef = has('today', 'आज', 'aaj');
+  const isYesterdayRef = has('yesterday', 'kal', 'कल');
+
   // Invoices count
   if (
     has('invoice', 'bill', 'bills', 'चालान', 'बिल', 'कितने बिल', 'kitne bill')
   ) {
-    if (has('yesterday', 'kal', 'कल', 'day')) return 'invoices_yesterday';
+    if (isTodayRef) return 'invoices_today';
+    if (isYesterdayRef) return 'invoices_yesterday';
+    if (has('day')) return 'invoices_yesterday';
     return 'invoices_week';
   }
 
@@ -683,7 +711,8 @@ export function classifyZenPulseIntent(question: string): ZenPulseQueryIntent {
   if (
     has('expense', 'expenses', 'spend', 'spent', 'cost', 'खर्च', 'खर्चे', 'kharcha', 'kharch')
   ) {
-    if (has('yesterday', 'kal', 'कल', 'today', 'day')) return 'expenses_yesterday';
+    if (isTodayRef) return 'expenses_today';
+    if (isYesterdayRef || has('day')) return 'expenses_yesterday';
     return 'expenses_month';
   }
 
@@ -700,6 +729,7 @@ export function classifyZenPulseIntent(question: string): ZenPulseQueryIntent {
   ) {
     if (has('week', 'हफ्ते', 'सप्ताह', 'hafta', 'hafte')) return 'revenue_week';
     if (has('month', 'महीने', 'माह', 'mahine', 'mahina')) return 'revenue_month';
+    if (isTodayRef) return 'revenue_today';
     return 'revenue_yesterday';
   }
 
@@ -716,24 +746,46 @@ export function answerZenPulseQuery(
   briefing: ZenPulseBriefing
 ): ZenPulseQueryAnswer {
   const intent = classifyZenPulseIntent(question);
-  const { dayMetrics, weekSummary, monthSummary, balances } = briefing;
+  const { dayMetrics, todayMetrics, yesterdayMetrics, weekSummary, monthSummary, balances } = briefing;
+  const normalizedQ = normalizeQuery(question);
+  const explicitYesterday = ['yesterday', 'kal', 'कल'].some((term) => normalizedQ.includes(term));
 
   switch (intent) {
-    case 'revenue_yesterday':
+    case 'revenue_today':
       return {
         intent,
         matched: true,
-        headlineEn: `Net revenue on ${dayMetrics.dateIst}`,
-        headlineHi: `${dayMetrics.dateIst} का नेट रेवेन्यू`,
-        answerEn: `Recorded net revenue for ${dayMetrics.dateIst} (IST) is ${fmtMoneyOrUnavailable(dayMetrics.revenuePaise, 'en')}, with ${fmtMoneyOrUnavailable(dayMetrics.amountCollectedPaise, 'en')} collected across ${dayMetrics.completedInvoicesCount ?? 'Unavailable'} completed invoice(s).`,
-        answerHi: `${dayMetrics.dateIst} (IST) को दर्ज नेट रेवेन्यू ${fmtMoneyOrUnavailable(dayMetrics.revenuePaise, 'hi')} है। ${dayMetrics.completedInvoicesCount ?? 'उपलब्ध नहीं'} पूरे चालानों में से ${fmtMoneyOrUnavailable(dayMetrics.amountCollectedPaise, 'hi')} की वसूली हुई।`,
-        calculationEn: 'Completed billed sales minus sales return credit notes on the selected IST date (cancelled bills excluded).',
-        calculationHi: 'चयनित IST तारीख की पूरी बिक्री से सेल्स रिटर्न क्रेडिट नोट घटाकर (रद्द बिल शामिल नहीं)।',
+        headlineEn: `Net revenue today (${todayMetrics.dateIst})`,
+        headlineHi: `आज (${todayMetrics.dateIst}) का नेट रेवेन्यू`,
+        answerEn: `Recorded net revenue for today, ${todayMetrics.dateIst} (IST), is ${fmtMoneyOrUnavailable(todayMetrics.revenuePaise, 'en')}, with ${fmtMoneyOrUnavailable(todayMetrics.amountCollectedPaise, 'en')} collected across ${todayMetrics.completedInvoicesCount ?? 'Unavailable'} completed invoice(s).`,
+        answerHi: `आज ${todayMetrics.dateIst} (IST) को दर्ज नेट रेवेन्यू ${fmtMoneyOrUnavailable(todayMetrics.revenuePaise, 'hi')} है। ${todayMetrics.completedInvoicesCount ?? 'उपलब्ध नहीं'} पूरे चालानों में से ${fmtMoneyOrUnavailable(todayMetrics.amountCollectedPaise, 'hi')} की वसूली हुई।`,
+        calculationEn: 'Completed billed sales minus sales return credit notes on today’s IST date (cancelled bills excluded).',
+        calculationHi: 'आज की IST तारीख की पूरी बिक्री से सेल्स रिटर्न क्रेडिट नोट घटाकर (रद्द बिल शामिल नहीं)।',
         sourcePath: '/sales',
         sourceLabelEn: 'View Sales History',
         sourceLabelHi: 'सेल्स इतिहास देखें',
-        primaryValuePaise: dayMetrics.revenuePaise,
+        primaryValuePaise: todayMetrics.revenuePaise,
       };
+
+    case 'revenue_yesterday': {
+      const targetDay = explicitYesterday ? yesterdayMetrics : dayMetrics;
+      const dayLabelEn = explicitYesterday ? 'yesterday' : 'the selected date';
+      const dayLabelHi = explicitYesterday ? 'कल' : 'चयनित तारीख';
+      return {
+        intent,
+        matched: true,
+        headlineEn: `Net revenue on ${targetDay.dateIst}`,
+        headlineHi: `${targetDay.dateIst} का नेट रेवेन्यू`,
+        answerEn: `Recorded net revenue for ${dayLabelEn} (${targetDay.dateIst}, IST) is ${fmtMoneyOrUnavailable(targetDay.revenuePaise, 'en')}, with ${fmtMoneyOrUnavailable(targetDay.amountCollectedPaise, 'en')} collected across ${targetDay.completedInvoicesCount ?? 'Unavailable'} completed invoice(s).`,
+        answerHi: `${dayLabelHi} (${targetDay.dateIst}, IST) को दर्ज नेट रेवेन्यू ${fmtMoneyOrUnavailable(targetDay.revenuePaise, 'hi')} है। ${targetDay.completedInvoicesCount ?? 'उपलब्ध नहीं'} पूरे चालानों में से ${fmtMoneyOrUnavailable(targetDay.amountCollectedPaise, 'hi')} की वसूली हुई।`,
+        calculationEn: 'Completed billed sales minus sales return credit notes on that IST date (cancelled bills excluded).',
+        calculationHi: 'उस IST तारीख की पूरी बिक्री से सेल्स रिटर्न क्रेडिट नोट घटाकर (रद्द बिल शामिल नहीं)।',
+        sourcePath: '/sales',
+        sourceLabelEn: 'View Sales History',
+        sourceLabelHi: 'सेल्स इतिहास देखें',
+        primaryValuePaise: targetDay.revenuePaise,
+      };
+    }
 
     case 'revenue_week':
       return {
@@ -744,7 +796,7 @@ export function answerZenPulseQuery(
         answerEn: `Net revenue over this 7-day period is ${fmtMoneyOrUnavailable(weekSummary.revenuePaise, 'en')}, with ${fmtMoneyOrUnavailable(weekSummary.amountCollectedPaise, 'en')} collected.`,
         answerHi: `इस 7-दिन की अवधि का नेट रेवेन्यू ${fmtMoneyOrUnavailable(weekSummary.revenuePaise, 'hi')} है और वसूली ${fmtMoneyOrUnavailable(weekSummary.amountCollectedPaise, 'hi')} रही।`,
         calculationEn: 'Completed sales minus sales returns across the 7-day Asia/Kolkata window.',
-        calculationHi: '7-दिन की Asia/Kolkata अवधि में पूरी बिक्री minus सेल्स रिटर्न।',
+        calculationHi: '7-दिन की Asia/Kolkata अवधि में पूरी बिक्री से सेल्स रिटर्न घटाकर।',
         sourcePath: '/zenshield',
         sourceLabelEn: 'Open ZenShield',
         sourceLabelHi: 'ZenShield खोलें',
@@ -775,8 +827,8 @@ export function answerZenPulseQuery(
         headlineHi: 'ग्राहकों से बकाया राशि (उधार)',
         answerEn: `Total outstanding customer receivables stand at ${fmtMoneyOrUnavailable(balances.receivablesPaise, 'en')}, of which ${fmtMoneyOrUnavailable(balances.overdueReceivablesPaise, 'en')} is overdue across ${balances.overdueCustomersCount} customer account(s). Receivables are tracked separately from losses.`,
         answerHi: `कुल बकाया ग्राहक उधार ${fmtMoneyOrUnavailable(balances.receivablesPaise, 'hi')} है, जिसमें से ${balances.overdueCustomersCount} खातों पर ${fmtMoneyOrUnavailable(balances.overdueReceivablesPaise, 'hi')} नियत तिथि से अधिक (ओवरड्यू) है। इसे नुकसान नहीं माना जाता।`,
-        calculationEn: 'Sum of positive creditBalancePaise on active customers; overdue compares invoice creditDueDate against today (IST).',
-        calculationHi: 'सक्रिय ग्राहकों के सकारात्मक creditBalancePaise का योग; ओवरड्यू नियत तिथि की आज (IST) से तुलना है।',
+        calculationEn: 'Sum of positive credit balances across active customers; overdue compares invoice due date against today (IST).',
+        calculationHi: 'सक्रिय ग्राहकों की बकाया उधार राशि का योग; ओवरड्यू नियत तिथि की आज (IST) से तुलना है।',
         sourcePath: '/sales?tab=customers&filter=with_due',
         sourceLabelEn: 'View Udhaar Accounts',
         sourceLabelHi: 'उधार खाते देखें',
@@ -791,29 +843,47 @@ export function answerZenPulseQuery(
         headlineHi: `परिचालन खर्च (${monthSummary.bounds.startDate.slice(0, 7)})`,
         answerEn: `Active operating expenses recorded this month total ${fmtMoneyOrUnavailable(monthSummary.expensesPaise, 'en')}. Voided vouchers are excluded, and normal operating expenses are not classified as financial losses.`,
         answerHi: `इस महीने दर्ज सक्रिय परिचालन खर्च ${fmtMoneyOrUnavailable(monthSummary.expensesPaise, 'hi')} हैं। रद्द किए गए वाउचर शामिल नहीं हैं।`,
-        calculationEn: 'Sum of active (non-voided) operatingExpense vouchers dated inside the selected IST month.',
-        calculationHi: 'चयनित IST माह के सक्रिय (non-voided) खर्च वाउचर का योग।',
+        calculationEn: 'Sum of active (non-voided) operating expense vouchers dated inside the selected IST month.',
+        calculationHi: 'चयनित IST माह के सक्रिय (रद्द न किए गए) खर्च वाउचर का योग।',
         sourcePath: '/reports?tab=pnl_cash',
         sourceLabelEn: 'View Expenses',
         sourceLabelHi: 'खर्च देखें',
         primaryValuePaise: monthSummary.expensesPaise,
       };
 
-    case 'expenses_yesterday':
+    case 'expenses_today':
       return {
         intent,
         matched: true,
-        headlineEn: `Operating expenses on ${dayMetrics.dateIst}`,
-        headlineHi: `${dayMetrics.dateIst} के परिचालन खर्च`,
-        answerEn: `Recorded operating expenses on ${dayMetrics.dateIst} total ${fmtMoneyOrUnavailable(dayMetrics.operatingExpensesPaise, 'en')}.`,
-        answerHi: `${dayMetrics.dateIst} को दर्ज परिचालन खर्च ${fmtMoneyOrUnavailable(dayMetrics.operatingExpensesPaise, 'hi')} हैं।`,
-        calculationEn: 'Sum of active operating expense vouchers dated on the selected IST day.',
-        calculationHi: 'चयनित IST तारीख के सक्रिय खर्च वाउचर का योग।',
+        headlineEn: `Operating expenses today (${todayMetrics.dateIst})`,
+        headlineHi: `आज (${todayMetrics.dateIst}) के परिचालन खर्च`,
+        answerEn: `Recorded operating expenses today (${todayMetrics.dateIst}, IST) total ${fmtMoneyOrUnavailable(todayMetrics.operatingExpensesPaise, 'en')}.`,
+        answerHi: `आज ${todayMetrics.dateIst} (IST) को दर्ज परिचालन खर्च ${fmtMoneyOrUnavailable(todayMetrics.operatingExpensesPaise, 'hi')} हैं।`,
+        calculationEn: 'Sum of active operating expense vouchers dated on today’s IST date.',
+        calculationHi: 'आज की IST तारीख के सक्रिय खर्च वाउचर का योग।',
         sourcePath: '/reports?tab=pnl_cash',
         sourceLabelEn: 'View Expenses',
         sourceLabelHi: 'खर्च देखें',
-        primaryValuePaise: dayMetrics.operatingExpensesPaise,
+        primaryValuePaise: todayMetrics.operatingExpensesPaise,
       };
+
+    case 'expenses_yesterday': {
+      const targetDay = explicitYesterday ? yesterdayMetrics : dayMetrics;
+      return {
+        intent,
+        matched: true,
+        headlineEn: `Operating expenses on ${targetDay.dateIst}`,
+        headlineHi: `${targetDay.dateIst} के परिचालन खर्च`,
+        answerEn: `Recorded operating expenses on ${targetDay.dateIst} (IST) total ${fmtMoneyOrUnavailable(targetDay.operatingExpensesPaise, 'en')}.`,
+        answerHi: `${targetDay.dateIst} (IST) को दर्ज परिचालन खर्च ${fmtMoneyOrUnavailable(targetDay.operatingExpensesPaise, 'hi')} हैं।`,
+        calculationEn: 'Sum of active operating expense vouchers dated on that IST day.',
+        calculationHi: 'उस IST तारीख के सक्रिय खर्च वाउचर का योग।',
+        sourcePath: '/reports?tab=pnl_cash',
+        sourceLabelEn: 'View Expenses',
+        sourceLabelHi: 'खर्च देखें',
+        primaryValuePaise: targetDay.operatingExpensesPaise,
+      };
+    }
 
     case 'invoices_week':
       return {
@@ -829,35 +899,59 @@ export function answerZenPulseQuery(
           weekSummary.completedInvoicesCount !== null
             ? `${weekSummary.bounds.startDate} से ${weekSummary.bounds.endDate} (IST) के बीच ${weekSummary.completedInvoicesCount} चालान (बिल) बनाए गए। रद्द बिल शामिल नहीं हैं।`
             : 'सेल्स डेटा सिंक होने तक चालानों की संख्या उपलब्ध नहीं है।',
-        calculationEn: 'Count of sales records with status !== "cancelled" in the 7-day IST window.',
-        calculationHi: '7-दिन IST अवधि में रद्द न किए गए सेल्स रिकॉर्ड की गिनती।',
+        calculationEn: 'Count of non-cancelled sales records in the 7-day IST window.',
+        calculationHi: '7-दिन IST अवधि में रद्द न किए गए बिक्री बिलों की गिनती।',
         sourcePath: '/sales',
         sourceLabelEn: 'Open Sales History',
         sourceLabelHi: 'सेल्स इतिहास खोलें',
         primaryCount: weekSummary.completedInvoicesCount,
       };
 
-    case 'invoices_yesterday':
+    case 'invoices_today':
       return {
         intent,
         matched: true,
-        headlineEn: `Completed invoices on ${dayMetrics.dateIst}`,
-        headlineHi: `${dayMetrics.dateIst} के चालान`,
+        headlineEn: `Completed invoices today (${todayMetrics.dateIst})`,
+        headlineHi: `आज (${todayMetrics.dateIst}) के चालान`,
         answerEn:
-          dayMetrics.completedInvoicesCount !== null
-            ? `${dayMetrics.completedInvoicesCount} completed invoice(s) were generated on ${dayMetrics.dateIst} (IST).`
+          todayMetrics.completedInvoicesCount !== null
+            ? `${todayMetrics.completedInvoicesCount} completed invoice(s) were generated today (${todayMetrics.dateIst}, IST).`
             : 'Invoice count is unavailable until sales data finishes syncing.',
         answerHi:
-          dayMetrics.completedInvoicesCount !== null
-            ? `${dayMetrics.dateIst} (IST) को ${dayMetrics.completedInvoicesCount} चालान बनाए गए।`
+          todayMetrics.completedInvoicesCount !== null
+            ? `आज ${todayMetrics.dateIst} (IST) को ${todayMetrics.completedInvoicesCount} चालान बनाए गए।`
             : 'सेल्स डेटा सिंक होने तक चालानों की संख्या उपलब्ध नहीं है।',
-        calculationEn: 'Count of non-cancelled sales created on the selected IST date.',
-        calculationHi: 'चयनित IST तारीख पर रद्द न किए गए बिलों की गिनती।',
+        calculationEn: 'Count of non-cancelled sales created on today’s IST date.',
+        calculationHi: 'आज की IST तारीख पर रद्द न किए गए बिलों की गिनती।',
         sourcePath: '/sales',
         sourceLabelEn: 'Open Sales History',
         sourceLabelHi: 'सेल्स इतिहास खोलें',
-        primaryCount: dayMetrics.completedInvoicesCount,
+        primaryCount: todayMetrics.completedInvoicesCount,
       };
+
+    case 'invoices_yesterday': {
+      const targetDay = explicitYesterday ? yesterdayMetrics : dayMetrics;
+      return {
+        intent,
+        matched: true,
+        headlineEn: `Completed invoices on ${targetDay.dateIst}`,
+        headlineHi: `${targetDay.dateIst} के चालान`,
+        answerEn:
+          targetDay.completedInvoicesCount !== null
+            ? `${targetDay.completedInvoicesCount} completed invoice(s) were generated on ${targetDay.dateIst} (IST).`
+            : 'Invoice count is unavailable until sales data finishes syncing.',
+        answerHi:
+          targetDay.completedInvoicesCount !== null
+            ? `${targetDay.dateIst} (IST) को ${targetDay.completedInvoicesCount} चालान बनाए गए।`
+            : 'सेल्स डेटा सिंक होने तक चालानों की संख्या उपलब्ध नहीं है।',
+        calculationEn: 'Count of non-cancelled sales created on that IST date.',
+        calculationHi: 'उस IST तारीख पर रद्द न किए गए बिलों की गिनती।',
+        sourcePath: '/sales',
+        sourceLabelEn: 'Open Sales History',
+        sourceLabelHi: 'सेल्स इतिहास खोलें',
+        primaryCount: targetDay.completedInvoicesCount,
+      };
+    }
 
     case 'month_comparison': {
       const rev = monthSummary.revenueComparison;
@@ -930,7 +1024,7 @@ export function answerZenPulseQuery(
             ? `सत्यापित खरीद लागत वाली बिक्री लाइनों के आधार पर इस महीने का सकल लाभ ${formatPaise(monthSummary.grossProfitPaise)} है।`
             : 'सत्यापित खरीद लागत उपलब्ध न होने या सिंक विफल होने के कारण सकल लाभ उपलब्ध नहीं है। कोई अनुमानित मार्जिन नहीं जोड़ा जाता।',
         calculationEn: 'Ex-tax revenue minus purchase cost snapshot (or batch cost) over cost-verified lines only.',
-        calculationHi: 'केवल सत्यापित लागत वाली लाइनों के लिए कर-रहित बिक्री minus खरीद लागत।',
+        calculationHi: 'केवल सत्यापित लागत वाली लाइनों के लिए कर-रहित बिक्री से खरीद लागत घटाकर।',
         sourcePath: '/reports?tab=pnl_cash',
         sourceLabelEn: 'Open P&L Report',
         sourceLabelHi: 'P&L रिपोर्ट खोलें',
@@ -945,8 +1039,8 @@ export function answerZenPulseQuery(
         headlineHi: 'सप्लायर क्रेडिट बैलेंस',
         answerEn: `Suppliers currently hold ${fmtMoneyOrUnavailable(balances.supplierCreditsPaise, 'en')} in advance/return credits owed back to your pharmacy (separate from ${fmtMoneyOrUnavailable(balances.supplierPayablesPaise, 'en')} in payables owed by you).`,
         answerHi: `सप्लायरों के पास आपकी फार्मेसी के ${fmtMoneyOrUnavailable(balances.supplierCreditsPaise, 'hi')} के क्रेडिट बैलेंस लंबित हैं (जो आपके देय ${fmtMoneyOrUnavailable(balances.supplierPayablesPaise, 'hi')} से अलग हैं)।`,
-        calculationEn: 'Absolute sum of negative payableBalancePaise across active supplier profiles.',
-        calculationHi: 'सक्रिय सप्लायर खातों के ऋणात्मक payableBalancePaise का कुल योग।',
+        calculationEn: 'Absolute sum of advance/return credit balances across active supplier profiles.',
+        calculationHi: 'सक्रिय सप्लायर खातों के एडवांस या रिटर्न क्रेडिट बैलेंस का कुल योग।',
         sourcePath: '/purchases?tab=suppliers',
         sourceLabelEn: 'View Suppliers',
         sourceLabelHi: 'सप्लायर देखें',

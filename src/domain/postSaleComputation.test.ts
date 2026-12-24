@@ -7,6 +7,7 @@ import {
   generateStrictShareToken,
   shouldUseFirestoreSaleFallback,
   type PostSaleInput,
+  type PostSaleSettingsCreditConfig,
 } from './postSaleComputation.ts';
 import { BackendCallError } from './callableErrors.ts';
 
@@ -24,6 +25,8 @@ function makeBaseContext(overrides?: {
   customer?: Record<string, unknown> | null;
   productOverrides?: Record<string, unknown>;
   batchOverrides?: Record<string, unknown>;
+  settingsCreditConfig?: PostSaleSettingsCreditConfig | null;
+  nowMs?: number;
 }) {
   const payload: PostSaleInput = {
     pharmacyId: 'pharm_1',
@@ -89,11 +92,12 @@ function makeBaseContext(overrides?: {
     },
     settingsDefaultBranchId: null,
     settingsDefaultSupplyState: 'Maharashtra',
+    settingsCreditConfig: overrides?.settingsCreditConfig ?? null,
     existingSale: null,
     customer: overrides?.customer ?? null,
     products,
     batches,
-    nowMs: NOW_MS,
+    nowMs: overrides?.nowMs ?? NOW_MS,
     shareToken: generateStrictShareToken(),
   };
 }
@@ -358,4 +362,46 @@ test('firestore.rules enforces postSale invariants and keeps shareTokens and cat
   const salesRepoPath = path.resolve(process.cwd(), 'src/services/repositories/salesRepository.ts');
   const salesRepo = fs.readFileSync(salesRepoPath, 'utf8');
   assert.match(salesRepo, /'postSale',\s*payload,\s*\{\s*silent:\s*true\s*\}/);
+});
+
+test('postSaleComputation enforces settings credit policy and computes IST due date fields', () => {
+  // Disabled in Pharmacy Settings
+  assert.throws(
+    () =>
+      computePostSaleTransactionPlan(
+        makeBaseContext({
+          settingsCreditConfig: { udhaarEnabled: false },
+          customer: { customerId: 'cust_1', pharmacyId: 'pharm_1', creditBalancePaise: 0 },
+          payload: { customerId: 'cust_1', paymentMode: 'credit', amountPaidPaise: 0 },
+        })
+      ),
+    (err: unknown) => err instanceof BackendCallError && err.code === 'failed-precondition'
+  );
+
+  // Default credit limit enforced when customer has no custom limit
+  assert.throws(
+    () =>
+      computePostSaleTransactionPlan(
+        makeBaseContext({
+          settingsCreditConfig: { udhaarEnabled: true, allowNewCreditSales: true, defaultCreditLimitPaise: 15000 },
+          customer: { customerId: 'cust_1', pharmacyId: 'pharm_1', creditBalancePaise: 0 },
+          payload: { customerId: 'cust_1', paymentMode: 'credit', amountPaidPaise: 0 },
+        })
+      ),
+    (err: unknown) => err instanceof BackendCallError && err.code === 'failed-precondition'
+  );
+
+  // 0-day terms compute same-day IST due date and populate credit lifecycle fields
+  const zeroDayPlan = computePostSaleTransactionPlan(
+    makeBaseContext({
+      nowMs: Date.parse('2026-12-23T19:00:00.000Z'), // 2026-12-24 00:30 IST
+      settingsCreditConfig: { udhaarEnabled: true, allowNewCreditSales: true, defaultCreditPeriodDays: 0 },
+      customer: { customerId: 'cust_1', pharmacyId: 'pharm_1', creditBalancePaise: 0 },
+      payload: { customerId: 'cust_1', paymentMode: 'credit', amountPaidPaise: 0 },
+    })
+  );
+  assert.equal(zeroDayPlan.creditPaidPaise, 0);
+  assert.equal(zeroDayPlan.creditRemainingPaise, zeroDayPlan.creditDuePaise);
+  assert.equal(zeroDayPlan.creditDueDate, '2026-12-24');
+  assert.equal(zeroDayPlan.creditSettledAt, null);
 });

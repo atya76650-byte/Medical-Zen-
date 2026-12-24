@@ -360,3 +360,27 @@ test('4-month historical trend computes previous-month delta and bilingual expla
   assert.equal(result.deltaExplanationEn.includes('Decreased'), true);
   assert.equal(result.deltaExplanationHi.includes('कमी'), true);
 });
+
+test('pharmacy created in Dec 2026 never receives ZenScore for prior months before creation', () => {
+  const result = computeZenScore({
+    pharmacy: makePharmacy({ createdAt: '2026-12-01T00:00:00Z' }),
+    sales: [makeSale({ createdAt: '2026-12-15T10:00:00+05:30' })],
+    customers: [makeCustomer()],
+    suppliers: [makeSupplier()],
+    batches: [makeBatch()],
+    adjustments: [],
+    movements: [makeMovement()],
+    expenses: [makeExpense()],
+    referenceDate: REF_DATE,
+  });
+
+  assert.equal(result.status, 'ready');
+  assert.equal(result.trend[0].status, 'insufficient_data');
+  assert.equal(result.trend[0].score, null);
+  assert.equal(result.trend[1].status, 'insufficient_data');
+  assert.equal(result.trend[1].score, null);
+  assert.equal(result.trend[2].status, 'insufficient_data');
+  assert.equal(result.trend[2].score, null);
+  assert.equal(result.previousMonthScore, null);
+  assert.equal(result.scoreDelta, null);
+});

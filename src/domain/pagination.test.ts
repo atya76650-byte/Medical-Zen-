@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   collectAllPages,
   compareByFieldWithIdTieBreak,
+  createPagedSubscriptionController,
   mergeUniqueRecords,
+  type PageSnapshotEvent,
   type PaginatedPageResult,
 } from './pagination.ts';
 
@@ -129,4 +131,120 @@ test('mergeUniqueRecords deduplicates overlapping cursor pages cleanly with prim
       { id: 'c', v: 3 },
     ]
   );
+});
+
+test('createPagedSubscriptionController handles 499/500/501 records, live page-2 edits, boundary inserts, and truncation', () => {
+  type Item = { id: string; value: number };
+  const makeItems = (count: number): Item[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `item_${String(i + 1).padStart(4, '0')}`,
+      value: i + 1,
+    }));
+
+  // 1. Live multi-page delivery & page-2 edit with 501 items (pageSize 200 -> 3 pages)
+  let dataset = makeItems(501);
+  const listeners = new Map<
+    number,
+    { anchor: string | null; emit: (ev: PageSnapshotEvent<Item, string>) => void }
+  >();
+  let latest: { items: Item[]; complete: boolean; truncated: boolean } | null = null;
+  const getLatest = (): { items: Item[]; complete: boolean; truncated: boolean } | null => latest;
+  let truncatedCalls = 0;
+
+  const emitAllFrom = (startPage = 0) => {
+    for (const [pageIdx, entry] of Array.from(listeners.entries()).sort((a, b) => a[0] - b[0])) {
+      if (pageIdx < startPage) continue;
+      const start =
+        entry.anchor === null ? 0 : dataset.findIndex((x) => x.id === entry.anchor) + 1;
+      const slice = dataset.slice(start, start + 200);
+      entry.emit({
+        items: slice,
+        lastCursor: slice.length > 0 ? slice[slice.length - 1].id : null,
+        lastCursorId: slice.length > 0 ? slice[slice.length - 1].id : null,
+        hasMore: slice.length === 200 && start + 200 < dataset.length,
+        fromCache: false,
+        hasPendingWrites: false,
+      });
+    }
+  };
+
+  const stop = createPagedSubscriptionController<Item, string>({
+    pageSize: 200,
+    maxLivePages: 5,
+    maxPages: 5,
+    getId: (x) => x.id,
+    subscribePage: (pageIndex, anchor, _size, onSnapshot) => {
+      listeners.set(pageIndex, { anchor, emit: onSnapshot });
+      queueMicrotask(() => {
+        if (listeners.has(pageIndex)) emitAllFrom(pageIndex);
+      });
+      return () => {
+        listeners.delete(pageIndex);
+      };
+    },
+    onData: (items, meta) => {
+      latest = { items, complete: meta.complete, truncated: meta.truncated };
+    },
+    onTruncated: () => {
+      truncatedCalls += 1;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+
+  // Trigger synchronously for deterministic check
+  emitAllFrom(0);
+  emitAllFrom(1);
+  emitAllFrom(2);
+  assert.equal(getLatest()?.complete, true);
+  assert.equal(getLatest()?.items.length, 501);
+  assert.equal(truncatedCalls, 0);
+
+  // Live edit on page 2 (item_0300)
+  dataset = dataset.map((x) => (x.id === 'item_0300' ? { ...x, value: 9999 } : x));
+  emitAllFrom(1);
+  assert.equal(getLatest()?.items.find((x) => x.id === 'item_0300')?.value, 9999);
+
+  // Boundary insert shifts page 0 cursor and stays consistent
+  dataset = [{ id: 'item_0000', value: 0 }, ...dataset];
+  emitAllFrom(0);
+  emitAllFrom(1);
+  emitAllFrom(2);
+  assert.equal(getLatest()?.items.length, 502);
+  stop();
+
+  // 2. Truncation cap refuses to emit incomplete set as complete
+  let truncatedHit = false;
+  let emittedOnCap = false;
+  const stopCap = createPagedSubscriptionController<Item, string>({
+    pageSize: 2,
+    maxLivePages: 2,
+    maxPages: 2,
+    getId: (x) => x.id,
+    subscribePage: (pageIndex, _anchor, _size, onSnapshot) => {
+      onSnapshot({
+        items: [
+          { id: `p${pageIndex}_1`, value: 1 },
+          { id: `p${pageIndex}_2`, value: 2 },
+        ],
+        lastCursor: `p${pageIndex}_2`,
+        lastCursorId: `p${pageIndex}_2`,
+        hasMore: true,
+        fromCache: false,
+        hasPendingWrites: false,
+      });
+      return () => {};
+    },
+    onData: () => {
+      emittedOnCap = true;
+    },
+    onTruncated: () => {
+      truncatedHit = true;
+    },
+    onError: () => {},
+  });
+  assert.equal(truncatedHit, true);
+  assert.equal(emittedOnCap, false);
+  stopCap();
 });

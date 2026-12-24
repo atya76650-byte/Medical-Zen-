@@ -408,10 +408,15 @@ export interface BusinessDashboardMetrics {
   purchaseCount: number;
   supplierOutstandingPaise: number; // live payable across active suppliers
   currentStockCostValuationPaise: number;
+  currentStockSellingValuationPaise: number;
   currentStockMrpValuationPaise: number;
+  missingMrpBatchCount: number;
+  mrpValuationComplete: boolean;
   activeStockUnits: number;
   nearExpiry30CostPaise: number;
   nearExpiry60CostPaise: number;
+  nearExpiry30BatchCount: number;
+  nearExpiry60BatchCount: number;
   nearExpiryBatchCount: number;
   expiredOnHandCostPaise: number;
   writtenOffLossInPeriodPaise: number;
@@ -568,10 +573,14 @@ export function buildBusinessDashboardMetrics(params: {
   const stockByProduct = new Map<string, number>();
 
   let currentStockCostValuationPaise = 0;
+  let currentStockSellingValuationPaise = 0;
   let currentStockMrpValuationPaise = 0;
+  let missingMrpBatchCount = 0;
   let activeStockUnits = 0;
   let nearExpiry30CostPaise = 0;
   let nearExpiry60CostPaise = 0;
+  let nearExpiry30BatchCount = 0;
+  let nearExpiry60BatchCount = 0;
   let nearExpiryBatchCount = 0;
   let expiredOnHandCostPaise = 0;
 
@@ -580,13 +589,21 @@ export function buildBusinessDashboardMetrics(params: {
     if (b.status !== 'active' || b.quantityOnHand <= 0) continue;
 
     const costVal = b.quantityOnHand * b.purchasePricePaise;
-    const mrpVal = b.quantityOnHand * b.sellingPricePaise;
+    const sellingVal = b.quantityOnHand * b.sellingPricePaise;
+    const mrpPaise = b.mrpPaise;
+    const hasValidMrp = typeof mrpPaise === 'number' && Number.isFinite(mrpPaise) && mrpPaise >= 0;
+    const mrpVal = hasValidMrp ? b.quantityOnHand * mrpPaise : 0;
 
     if (isBatchExpired(b.expiryDate, referenceDate)) {
       expiredOnHandCostPaise += costVal;
     } else {
       currentStockCostValuationPaise += costVal;
-      currentStockMrpValuationPaise += mrpVal;
+      currentStockSellingValuationPaise += sellingVal;
+      if (hasValidMrp) {
+        currentStockMrpValuationPaise += mrpVal;
+      } else {
+        missingMrpBatchCount += 1;
+      }
       activeStockUnits += b.quantityOnHand;
       stockByProduct.set(b.productId, (stockByProduct.get(b.productId) || 0) + b.quantityOnHand);
 
@@ -596,9 +613,12 @@ export function buildBusinessDashboardMetrics(params: {
         if (diff <= ms30) {
           nearExpiry30CostPaise += costVal;
           nearExpiry60CostPaise += costVal;
+          nearExpiry30BatchCount += 1;
+          nearExpiry60BatchCount += 1;
           nearExpiryBatchCount += 1;
         } else if (diff <= ms60) {
           nearExpiry60CostPaise += costVal;
+          nearExpiry60BatchCount += 1;
           nearExpiryBatchCount += 1;
         }
       }
@@ -695,10 +715,15 @@ export function buildBusinessDashboardMetrics(params: {
     purchaseCount,
     supplierOutstandingPaise,
     currentStockCostValuationPaise,
+    currentStockSellingValuationPaise,
     currentStockMrpValuationPaise,
+    missingMrpBatchCount,
+    mrpValuationComplete: missingMrpBatchCount === 0,
     activeStockUnits,
     nearExpiry30CostPaise,
     nearExpiry60CostPaise,
+    nearExpiry30BatchCount,
+    nearExpiry60BatchCount,
     nearExpiryBatchCount,
     expiredOnHandCostPaise,
     writtenOffLossInPeriodPaise,

@@ -875,10 +875,15 @@ test('Reports Engine: Business Dashboard reconciles collections, credit separati
   assert.equal(metrics.purchaseTotalsPaise, 44800);
   assert.equal(metrics.supplierOutstandingPaise, 44800);
 
-  // Main branch stock valuation: b_dolo active (8 * 3000 = 24000 cost, 44800 MRP) + b_az_exp expired (12000 cost)
+  // Main branch stock valuation: b_dolo active (8 * 3000 = 24000 cost, 44800 selling, no mrpPaise -> flagged incomplete) + b_az_exp expired (12000 cost)
   assert.equal(metrics.currentStockCostValuationPaise, 24000);
-  assert.equal(metrics.currentStockMrpValuationPaise, 44800);
+  assert.equal(metrics.currentStockSellingValuationPaise, 44800);
+  assert.equal(metrics.currentStockMrpValuationPaise, 0);
+  assert.equal(metrics.missingMrpBatchCount, 1);
+  assert.equal(metrics.mrpValuationComplete, false);
   assert.equal(metrics.nearExpiry30CostPaise, 24000);
+  assert.equal(metrics.nearExpiry30BatchCount, 1);
+  assert.equal(metrics.nearExpiry60BatchCount, 1);
   assert.equal(metrics.expiredOnHandCostPaise, 12000);
 
   // Low stock includes Dolo (8 <= 10)
@@ -1116,4 +1121,114 @@ test('Reports Engine: Payment collection, Customer Ledger, Branch Comparison, an
   });
   assert.equal(recon.pass, true);
   assert.equal(recon.mismatches.length, 0);
+});
+
+test('Reports Engine: separates cost, selling, and MRP valuations and tracks independent 30d/60d counts', () => {
+  const refDate = new Date('2026-12-24T10:00:00+05:30');
+  const range = getKolkataDateRangeBounds('month', '', '', refDate);
+
+  // Fixture 1: 17 towels @ Rs 60 cost / Rs 100 selling / Rs 120 MRP
+  const towelsOnly = buildBusinessDashboardMetrics({
+    products: [],
+    batches: [
+      {
+        batchId: 'b_towels_17',
+        pharmacyId: 'ph_1',
+        branchId: 'br_1',
+        productId: 'p_towel',
+        batchNumber: 'TW1',
+        batchKey: 'TW1',
+        expiryDate: '2027-01-10T23:59:59.999Z', // 17 days -> inside 30d & 60d
+        quantityOnHand: 17,
+        purchasePricePaise: 6000,
+        sellingPricePaise: 10000,
+        mrpPaise: 12000,
+        supplierName: 'Retail Dist',
+        purchaseId: 'pur_1',
+        status: 'active',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    sales: [],
+    purchases: [],
+    customers: [],
+    customerPayments: [],
+    suppliers: [],
+    returns: [],
+    stockMovements: [],
+    operatingExpenses: [],
+    startMs: range.startMs,
+    endMs: range.endMs,
+    isRangeValid: range.isValid,
+    referenceDate: refDate,
+  });
+
+  assert.equal(towelsOnly.currentStockCostValuationPaise, 102000); // Rs 1,020.00
+  assert.equal(towelsOnly.currentStockSellingValuationPaise, 170000); // Rs 1,700.00
+  assert.equal(towelsOnly.currentStockMrpValuationPaise, 204000); // Rs 2,040.00
+  assert.equal(towelsOnly.mrpValuationComplete, true);
+  assert.equal(towelsOnly.nearExpiry30BatchCount, 1);
+  assert.equal(towelsOnly.nearExpiry60BatchCount, 1);
+
+  // Fixture 2: 15 towels (@60/100/120, exp 17d) + 4 soaps (@10/26.75/30, exp 45d)
+  const towelsAndSoaps = buildBusinessDashboardMetrics({
+    products: [],
+    batches: [
+      {
+        batchId: 'b_towels_15',
+        pharmacyId: 'ph_1',
+        branchId: 'br_1',
+        productId: 'p_towel',
+        batchNumber: 'TW1',
+        batchKey: 'TW1',
+        expiryDate: '2027-01-10T23:59:59.999Z', // within 30d
+        quantityOnHand: 15,
+        purchasePricePaise: 6000,
+        sellingPricePaise: 10000,
+        mrpPaise: 12000,
+        supplierName: 'Retail Dist',
+        purchaseId: 'pur_1',
+        status: 'active',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        batchId: 'b_soaps_4',
+        pharmacyId: 'ph_1',
+        branchId: 'br_1',
+        productId: 'p_soap',
+        batchNumber: 'SP1',
+        batchKey: 'SP1',
+        expiryDate: '2027-02-07T23:59:59.999Z', // 45 days -> outside 30d, inside 60d
+        quantityOnHand: 4,
+        purchasePricePaise: 1000,
+        sellingPricePaise: 2675,
+        mrpPaise: 3000,
+        supplierName: 'Retail Dist',
+        purchaseId: 'pur_1',
+        status: 'active',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    sales: [],
+    purchases: [],
+    customers: [],
+    customerPayments: [],
+    suppliers: [],
+    returns: [],
+    stockMovements: [],
+    operatingExpenses: [],
+    startMs: range.startMs,
+    endMs: range.endMs,
+    isRangeValid: range.isValid,
+    referenceDate: refDate,
+  });
+
+  assert.equal(towelsAndSoaps.currentStockCostValuationPaise, 94000); // Rs 940.00
+  assert.equal(towelsAndSoaps.currentStockSellingValuationPaise, 160700); // Rs 1,607.00
+  assert.equal(towelsAndSoaps.currentStockMrpValuationPaise, 192000); // Rs 1,920.00
+  assert.equal(towelsAndSoaps.nearExpiry30BatchCount, 1);
+  assert.equal(towelsAndSoaps.nearExpiry60BatchCount, 2);
 });

@@ -77,6 +77,7 @@ import { BackendCallError, callBackend } from '../functionsClient.ts';
 import {
   fetchAllPaginatedDocs,
   subscribeAllByPharmacy,
+  type CollectionSyncMeta,
   type FirestoreSyncError,
 } from './firestoreUtils.ts';
 import { compareByFieldWithIdTieBreak } from '../../domain/pagination.ts';
@@ -238,7 +239,8 @@ export interface ParkHeldBillPayload {
 export function subscribeSales(
   pharmacyId: string,
   onData: (sales: Sale[]) => void,
-  onError: (err: FirestoreSyncError) => void
+  onError: (err: FirestoreSyncError) => void,
+  onMeta?: (meta: CollectionSyncMeta) => void
 ): () => void {
   return subscribeAllByPharmacy<Sale & Record<string, unknown>>(
     'sales',
@@ -248,6 +250,7 @@ export function subscribeSales(
     onError,
     {
       pageSize: 300,
+      onMeta,
       sort: (rows) =>
         [...rows].sort((a, b) =>
           compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.saleId, 'desc')
@@ -259,7 +262,8 @@ export function subscribeSales(
 export function subscribeCustomers(
   pharmacyId: string,
   onData: (customers: Customer[]) => void,
-  onError: (err: FirestoreSyncError) => void
+  onError: (err: FirestoreSyncError) => void,
+  onMeta?: (meta: CollectionSyncMeta) => void
 ): () => void {
   return subscribeAllByPharmacy<Customer & Record<string, unknown>>(
     'customers',
@@ -269,6 +273,7 @@ export function subscribeCustomers(
     onError,
     {
       pageSize: 500,
+      onMeta,
       sort: (rows) =>
         [...rows].sort((a, b) =>
           compareByFieldWithIdTieBreak(a, b, (x) => x.name || '', (x) => x.customerId, 'asc')
@@ -445,6 +450,24 @@ async function postSaleFirestoreFallback(
           typeof settingsData?.defaultBranchId === 'string' ? settingsData.defaultBranchId : null,
         settingsDefaultSupplyState:
           typeof settingsData?.defaultSupplyState === 'string' ? settingsData.defaultSupplyState : null,
+        settingsCreditConfig: settingsData
+          ? {
+              udhaarEnabled:
+                typeof settingsData.udhaarEnabled === 'boolean' ? settingsData.udhaarEnabled : undefined,
+              allowNewCreditSales:
+                typeof settingsData.allowNewCreditSales === 'boolean'
+                  ? settingsData.allowNewCreditSales
+                  : undefined,
+              defaultCreditLimitPaise:
+                typeof settingsData.defaultCreditLimitPaise === 'number'
+                  ? settingsData.defaultCreditLimitPaise
+                  : null,
+              defaultCreditPeriodDays:
+                typeof settingsData.defaultCreditPeriodDays === 'number'
+                  ? settingsData.defaultCreditPeriodDays
+                  : null,
+            }
+          : null,
         existingSale: existingSaleSnap.exists()
           ? (existingSaleSnap.data() as PostSaleExistingSaleSnapshot)
           : null,
@@ -548,6 +571,10 @@ async function postSaleFirestoreFallback(
         paymentStatus: plan.paymentStatus!,
         collectedPaise: plan.collectedPaise!,
         creditDuePaise: plan.creditDuePaise!,
+        creditPaidPaise: plan.creditPaidPaise ?? 0,
+        creditRemainingPaise: plan.creditRemainingPaise ?? plan.creditDuePaise!,
+        creditDueDate: plan.creditDueDate ?? null,
+        creditSettledAt: plan.creditDuePaise! === 0 ? now : null,
         amountPaidPaise: plan.amountPaidPaise!,
         changePaise: plan.changePaise!,
         status: 'completed',
@@ -985,7 +1012,7 @@ export async function revokeShareLinkRemote(saleId: string): Promise<{ success: 
       if (String(fsErr?.code || '').includes('permission-denied')) {
         throw new BackendCallError(
           'unavailable',
-          'Revoking invoice share links requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+          'Revoking invoice share links is currently unavailable because the share-link service could not be reached.'
         );
       }
       throw fsErr;
@@ -1006,7 +1033,7 @@ export async function rotateShareLinkRemote(
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Rotating invoice share links requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+        'Rotating invoice share links is currently unavailable because the share-link service could not be reached.'
       );
     }
     throw err;
@@ -1024,7 +1051,7 @@ export async function getSharedInvoiceRemote(token: string): Promise<SharedInvoi
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Public invoice share links require the deployed Cloud Functions backend, which is not active on this Starter Tier environment. Please request a printed or PDF copy directly from the pharmacy.'
+        'Shared invoice links are temporarily unavailable. Please request a printed or PDF copy directly from the pharmacy.'
       );
     }
     throw err;
@@ -2168,7 +2195,7 @@ export async function parkHeldBillRemote(
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Parking bills on the server requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+        'The held-bills service is currently unavailable. This bill was not parked on the server.'
       );
     }
     throw err;
@@ -2188,7 +2215,7 @@ export async function deleteHeldBillRemote(payload: {
     if (isFunctionUnavailableError(err)) {
       throw new BackendCallError(
         'unavailable',
-        'Deleting held bills requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+        'The held-bills service is currently unavailable. This held bill could not be deleted.'
       );
     }
     throw err;

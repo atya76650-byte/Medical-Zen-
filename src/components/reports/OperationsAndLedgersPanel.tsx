@@ -704,13 +704,29 @@ export const OperationsAndLedgersPanel: React.FC<OperationsAndLedgersPanelProps>
       {/* 8. Inventory & Sales Reconciliation */}
       {subTab === 'reconciliation' && (
         <div className="space-y-4">
-          <div className={`p-4 rounded-2xl border text-xs flex items-center justify-between gap-3 ${reconciliation.pass ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}`}>
+          <div
+            className={`p-4 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+              !reconciliation.pass
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : reconciliation.checkedBatchCount === 0
+                  ? 'bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
             <div className="flex items-center gap-2 font-bold">
-              {reconciliation.pass ? <CheckCircle2 className="w-4 h-4 text-emerald-700" /> : <AlertTriangle className="w-4 h-4 text-red-700" />}
+              {!reconciliation.pass ? (
+                <AlertTriangle className="w-4 h-4 text-red-700" />
+              ) : reconciliation.checkedBatchCount === 0 ? (
+                <RefreshCw className="w-4 h-4 text-slate-500" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+              )}
               <span>
-                {reconciliation.pass
-                  ? `Batch Ledger Reconciliation PASSED (${reconciliation.checkedBatchCount} batches checked)`
-                  : `${reconciliation.mismatches.length} Stock Ledger Mismatch(es) Detected`}
+                {!reconciliation.pass
+                  ? `${reconciliation.mismatches.length} Stock Ledger Mismatch(es) Detected`
+                  : reconciliation.checkedBatchCount === 0
+                    ? 'No item batches in scope to reconcile'
+                    : `Stock Ledger Reconciliation PASSED (${reconciliation.checkedBatchCount} item batches checked)`}
               </span>
             </div>
             <div className="font-mono tabular-nums">
