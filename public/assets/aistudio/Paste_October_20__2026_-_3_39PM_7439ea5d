@@ -1,0 +1,440 @@
+PROJECT
+Build "Medical Zen", a mobile-first installable PWA for independent medical stores (pharmacies) in India. It provides: point-of-sale billing, batch-wise medicine inventory with expiry tracking, purchase entry with batch and expiry capture, expiry and low-stock alerts, sales history with cancellation, GST invoices with secure share links, and sales, stock and gross-profit reports. The key feature is a phone camera that scans medicine barcodes, looks up product details from verified sources, and falls back to a photo-based suggestion that a pharmacist must confirm.
+
+Users: pharmacy owners (full control), pharmacists (stock, purchases, sales, alerts), cashiers (sales only). Each pharmacy is a separate tenant. Platform administration (subscriptions, support) is done by the developer through a separate admin script, not inside the pharmacy app.
+
+STACK
+- React 18, TypeScript (strict), Vite, Tailwind CSS, React Router.
+- Firebase Auth (email and password, with email verification), Cloud Firestore, Cloud Functions 2nd generation (TypeScript, Node 20), Firebase Hosting, Firebase App Check (reCAPTCHA Enterprise or reCAPTCHA v3 for web), Firebase Emulator Suite.
+- Firebase client SDK v10+ (modular API). Use memory-only Firestore cache: initialise Firestore with memoryLocalCache so no customer data is persisted on the device.
+- Cloud Functions validation with zod.
+- html5-qrcode for scanning (do not write a custom decoder).
+- vite-plugin-pwa (Workbox) for the app shell.
+- Secrets via defineSecret: GEMINI_API_KEY, UPCITEMDB_API_KEY (optional).
+- Date and time: store timestamps in UTC. Display and compute business dates in Asia/Kolkata.
+
+WORKING METHOD
+Build in the stages below, in order. Before each stage, list the files you will change. After each stage, list the files changed, what works, what you tested, and what remains. Do not generate fake or demo data anywhere. Test fixtures belong only in the emulator test suite and must be named TEST_.
+
+=====================================================================
+DOMAIN RULES (apply everywhere; these are not optional)
+=====================================================================
+1. Money: integer paise only (₹1 = 100). No floating-point arithmetic on money. Display with ₹ and Indian grouping (₹1,23,456.00). Convert user input to paise with integer parsing, rejecting more than 2 decimal places.
+2. MRP is GST-inclusive. Product price fields and batch selling prices are tax-inclusive. Compute GST by backing it out:
+   taxable_paise = round_half_up(line_total_paise * 100 / (100 + gst_percent))
+   gst_paise = line_total_paise - taxable_paise
+   Worked example: ₹118.00 at 18% GST gives taxable ₹100.00 and GST ₹18.00 (11800 paise → 10000 and 1800). ₹112.00 at 12% gives taxable ₹100.00 and GST ₹12.00.
+3. Discounts: owner-only. Apply the discount to the tax-inclusive subtotal, allocate it across lines proportionally by largest-remainder rounding so the allocated amounts sum exactly to the discount, then recompute each line's GST from its discounted total. The discount may not exceed the subtotal.
+4. Rounding: round half up to the nearest paisa at each stored money value. The grand total is the sum of rounded line totals. Do not round the grand total to whole rupees unless the pharmacy setting "round off bill" is enabled, in which case store the round-off amount as its own field.
+5. Quantities: stored in base units (tablets, capsules, ml, vials). v1 does not support box-to-strip conversion. The UI and data must say "units". Prices are per unit.
+6. Invoice numbers: format {invoicePrefix}/{financialYear}/{seq padded to 5 digits}, e.g. MZ/2026-27/00001. Financial year runs 1 April to 31 March, Asia/Kolkata. Each pharmacy has its own sequence. Numbers are assigned inside the sale transaction, so there are no gaps from failed attempts. Cancelled sales keep their number. Nothing is ever renumbered.
+7. Expiry: a batch is expired when expiryDate < today (Asia/Kolkata). Expired batches can never be sold. Expiry is stored as the last day of the expiry month, and the UI displays it as MM/YYYY.
+8. Schedule H: if a sold product has isScheduleH = true, the sale must include prescriber name, prescriber registration number, and prescription date. The pharmacy setting "require Schedule H details" defaults to ON. Store only these three fields, not patient medical details. Show a clear warning that the pharmacist must verify the prescription.
+9. Stock is never negative. Every stock change creates a stockMovements document (see data model), so stock can be reconciled from the ledger.
+10. Subscription enforcement: if the pharmacy's subscriptionStatus is "expired" (or trial has ended with no active plan), every write function returns a "subscription_inactive" error. Reads still work, so owners can export data. Status is set only by the developer's admin script.
+
+=====================================================================
+STAGE 1: DATA MODEL
+=====================================================================
+Use the document IDs exactly as given. All money fields end in Paise and are integers. All timestamps are Firestore Timestamps. Every business document has pharmacyId and createdAt, updatedAt, and createdByUid.
+
+pharmacies/{pharmacyId}
+  name, addressLine, city, state, pincode (6 digits), gstin (nullable, 15 chars, validated), drugLicenceNo (nullable), phone, ownerUid, invoicePrefix (default "MZ", 2 to 6 uppercase letters), nextInvoiceSeq (int, default 1), financialYearStartMonth (4), roundOffBill (bool, default false), requireScheduleHDetails (bool, default true), subscriptionStatus (trial/active/expired), trialEndsAt, retentionNote.
+
+memberships/{pharmacyId}_{uid}
+  pharmacyId, uid, email (lowercase), role (owner/pharmacist/cashier), status (active/removed).
+
+invitations/{id}
+  pharmacyId, email (lowercase), role (pharmacist/cashier), status (pending/accepted/revoked), invitedByUid, acceptedByUid (nullable).
+
+products/{productId}
+  pharmacyId, name, genericName, strength (e.g. "500 mg"), dosageForm (tablet/capsule/syrup/injection/cream/drops/other), manufacturer, packSize (text), unitsPerPack (int, >= 1), mrpPaise (int > 0), gstPercent (int from {0, 5, 12, 18}, default 12), isScheduleH (bool), lowStockThreshold (int >= 0, default 10), notes, status (active/archived), source (pharmacy_entered/open_food_facts/upcitemdb/pharmacist_confirmed_photo/imported), verified (bool), verifiedByUid (nullable), verifiedAt (nullable).
+
+productBarcodes/{pharmacyId}_{barcode}
+  pharmacyId, productId, barcode, symbology, source, verified (bool), verifiedByUid, verifiedAt.
+  One barcode per pharmacy by construction (document ID).
+
+batches/{pharmacyId}_{productId}_{batchKey}
+  batchKey = SHA-256 hex of the normalised batch number (trimmed, uppercased). Store batchNumber as displayed text.
+  pharmacyId, productId, batchNumber, batchKey, expiryDate (Timestamp, last day of expiry month), quantityOnHand (int >= 0), purchasePricePaise (int), sellingPricePaise (int, tax-inclusive per unit), supplierName, purchaseId (nullable), status (active/quarantined/returned/written_off).
+
+purchases/{purchaseId}
+  pharmacyId, supplierName, supplierInvoiceNo, purchaseDate, status (draft/posted), idempotencyKey, totalPaise, lines (array, max 100 items): productId, productNameSnapshot, batchNumber, expiryDate, quantity, purchasePricePaise, sellingPricePaise, lineTotalPaise.
+
+sales/{pharmacyId}_{idempotencyKey}
+  The document ID is the pharmacy plus the client-generated idempotency key (UUID v4, one per cart). Retries therefore read the same document directly.
+  pharmacyId, invoiceNumber (unique per pharmacy, assigned in the transaction), financialYear, customerName (nullable), customerPhone (nullable, E.164-normalised), subtotalPaise, discountPaise, gstPaise, roundOffPaise, totalPaise, paymentMode (cash/upi/card/credit), amountPaidPaise, changePaise, status (completed/cancelled), cancelReason, cancelledAt, cancelledByUid, createdByUid, shareToken (32+ random characters from crypto.randomBytes or crypto.getRandomValues), shareRevoked (bool), shareExpiresAt (nullable), scheduleH (nullable object: prescriberName, prescriberRegNo, prescriptionDate), lines (array, max 100): productId, productNameSnapshot, strengthSnapshot, batchId, batchNumberSnapshot, expiryDateSnapshot, quantity, unitPricePaise, lineTotalPaise, gstPercent, gstPaise, costPricePaiseSnapshot (the batch's purchasePricePaise at sale time).
+
+stockMovements/{id}
+  pharmacyId, batchId, productId, type (purchase_in/sale_out/sale_cancel_in/write_off/quarantine/return_out/adjustment), quantityDelta (int, signed), balanceAfter (int), referenceType, referenceId, reason (nullable), createdByUid, createdAt.
+
+auditLogs/{id}
+  pharmacyId, actorUid, action, entityType, entityId, before (nullable), after (nullable), reason (nullable), createdAt. Append-only.
+
+barcodeCache/{barcode}
+  source, payload (nullable), notFound (bool), fetchedAt. Accessible only by Cloud Functions.
+
+aiUsage/{id}
+  pharmacyId, uid, kind, createdAt. Accessible only by Cloud Functions.
+
+rateLimits/{key}
+  count, windowStart. Accessible only by Cloud Functions.
+
+Indexes: create composite indexes for every query the app runs. Put them in firestore.indexes.json and list them.
+
+=====================================================================
+STAGE 2: SECURITY RULES (firestore.rules)
+=====================================================================
+Principle: clients can READ tenant data they are authorised to see. Clients cannot WRITE any business collection directly. All writes go through callable Cloud Functions that use the Admin SDK and enforce roles themselves. The only exception is the pharmacy owner's own profile edits, and even that goes through a function (updatePharmacy). Rules therefore only need to handle reads and deny writes.
+
+Helper functions:
+- isSignedIn(): request.auth != null && request.auth.token.email_verified == true.
+- activeRole(pharmacyId): returns the role from memberships/{pharmacyId}_{uid} if status == "active", else null.
+- isMember(pharmacyId): activeRole(pharmacyId) != null.
+
+Rules:
+- pharmacies: read if isMember(resource.id). No client write.
+- memberships: read if the document's uid == auth.uid OR the caller is an active owner of that pharmacy. No client write.
+- invitations: read if the caller is an active owner of the pharmacy. No client write.
+- products, productBarcodes, batches, purchases, sales, stockMovements: read if isMember(resource.data.pharmacyId). No client write.
+- auditLogs: read if the caller is an active owner. No client write.
+- barcodeCache, aiUsage, rateLimits: deny all client read and write.
+- Default: deny everything not listed.
+
+Also write Emulator tests (see Testing) that confirm:
+- Unauthenticated read fails.
+- Unverified email read fails.
+- Pharmacy A member cannot read Pharmacy B's products, batches, sales, purchases, or memberships.
+- Every client write to every business collection fails, including for owners.
+- A removed member cannot read.
+
+=====================================================================
+STAGE 3: CLOUD FUNCTIONS (functions/src)
+=====================================================================
+General requirements for every callable function:
+- App Check enforced (enforceAppCheck: true). Unauthenticated requests are rejected except shareInvoiceView.
+- Input validated with zod. Reject unknown fields. Return HttpsError codes: invalid-argument, unauthenticated, permission-denied, not-found, failed-precondition, resource-exhausted, unavailable, internal.
+- Authorisation: look up memberships/{pharmacyId}_{uid}. Check status and role. Owner-only actions reject other roles with permission-denied.
+- Subscription check (domain rule 10) on every write.
+- Rate limit per uid per function using rateLimits with a fixed one-minute window: 60 calls per minute for reads, 20 per minute for writes.
+- Structured logs with pharmacyId, uid, function, outcome, and duration. Never log tokens, API keys, image data, customer names, or phone numbers.
+- Errors returned to the client never include stack traces or internal messages.
+
+Callable functions:
+
+a) createPharmacy({name, addressLine, city, state, pincode, phone, gstin?, drugLicenceNo?, invoicePrefix}).
+   Requires a verified email. In one transaction, create the pharmacy with subscriptionStatus "trial" and trialEndsAt = now + 30 days, and create an owner membership. The caller may not already have any active membership (otherwise failed-precondition). Users cannot join an existing pharmacy.
+
+b) inviteStaff({pharmacyId, email, role}). Owner only. Email is lowercased and validated. Role must be pharmacist or cashier. Creates an invitation with status pending. Reject if a pending invitation or active membership already exists for that email.
+
+c) claimInvitations(). Called by the client after every login. Looks up pending invitations for the caller's verified email. In one transaction per invitation, creates the membership and sets the invitation to accepted. Returns the list of pharmacies joined.
+
+d) changeMemberRole({pharmacyId, uid, role}) and removeMember({pharmacyId, uid}). Owner only. The owner cannot remove or demote themselves if they are the only owner. Every change writes an audit log.
+
+e) updatePharmacy({pharmacyId, ...editable fields}). Owner only. Validates GSTIN format and pincode. Writes an audit log with before and after values.
+
+f) upsertProduct({pharmacyId, productId?, fields}). Owner and pharmacist only. Validates all fields. Sets verified = true, verifiedByUid, and verifiedAt on the server only when the caller is the one confirming a barcode mapping. The client never sends verified, verifiedByUid, or verifiedAt; the server ignores them if sent. Editing a product's mrpPaise or gstPercent writes an audit log. Archiving a product is allowed; hard delete is not.
+
+g) linkBarcode({pharmacyId, productId, barcode, symbology, source}). Owner and pharmacist only. If productBarcodes/{pharmacyId}_{barcode} already exists pointing to a different product, return failed-precondition with the existing product name, and do not overwrite. Sets verified = true with the caller's uid.
+
+h) lookupBarcode({pharmacyId, barcode}). Member of any role.
+   1. Validate barcode: digits only, length 8 to 14. Use a GTIN check digit validation for lengths 8, 12, 13, and 14. Return invalid-argument on failure.
+   2. Read productBarcodes/{pharmacyId}_{barcode}. If it exists and verified is true, return { found: true, source: "pharmacy_catalogue", productId }. Make no external call.
+   3. Read barcodeCache/{barcode}. If fetchedAt is under 30 days old (found) or under 7 days old (notFound), return the cached result.
+   4. Call https://world.openfoodfacts.org/api/v2/product/{barcode}.json with header User-Agent "MedicalZen/0.1 (contact@yourdomain.com)". Timeout 5 seconds. If status is 0 or the product is missing, mark notFound.
+   5. If still not found and UPCITEMDB_API_KEY is set, call https://api.upcitemdb.com/prod/trial/lookup?upc={barcode} with header user_key. Timeout 5 seconds. Use the first item only if it has a title.
+   6. Normalise to { name, brand, quantity, imageUrl, source, attribution }. Use null for any missing field. Never invent or infer strength, MRP, batch, or expiry from these sources.
+   7. Write the cache entry. Do not cache timeouts or 5xx responses.
+   8. Return { found, source, name, brand, quantity, imageUrl, attribution } or { found: false, notFound: true } or { found: false, error: "lookup_unavailable" }.
+
+i) identifyFromPhoto({pharmacyId, imageBase64, mimeType}). Owner, pharmacist, or cashier.
+   1. Accept only image/jpeg, image/png, image/webp. Reject decoded size over 4 MB with invalid-argument.
+   2. Enforce a daily quota: at most 50 calls per pharmacy per 24 hours, counted from aiUsage. Return resource-exhausted when exceeded.
+   3. Record an aiUsage document before calling the model, so failed calls still count.
+   4. Call the current Gemini Flash model through the Gemini API with GEMINI_API_KEY. Put the model name in one constant. Use JSON response mode with a response schema. Instruction text:
+      "Read only text that is physically printed on this medicine or product package. Do not guess, infer, or complete partial text. Return: brand_name, generic_name, strength, dosage_form, manufacturer, batch_number, expiry_date (MM/YYYY), mrp_text, confidence (high, medium, or low), unreadable_fields (array of field names you could not read). Use null for any field not visible."
+   5. Set a 20-second timeout. Return unavailable on timeout.
+   6. Validate the response against the schema. Drop unknown keys. Invalid output returns { error: "parse_failed" }.
+   7. Return the fields with source "ai_extracted", verified false. Never write to products or batches in this function.
+
+j) postPurchase({purchaseId}). Owner or pharmacist. In one transaction:
+   1. Read the purchase. If status is posted, return failed-precondition "already_posted".
+   2. Validate every line: quantity is a positive integer, purchasePricePaise <= mrpPaise of the product, sellingPricePaise >= purchasePricePaise, expiry is in the future.
+   3. For each line, read batches/{pharmacyId}_{productId}_{batchKey}. If it exists, return failed-precondition "batch_exists" with the product and batch number, and do not merge. The client then offers "add to existing batch" (sends mergeLines = true for those lines) or "create separate batch" (sends a different batch number). With mergeLines, increment quantityOnHand only if the purchase price and expiry match the existing batch; otherwise require a separate batch number.
+   4. Create or update batches. Write a stockMovements purchase_in entry for each line.
+   5. Set the purchase status to posted and totalPaise to the sum of line totals.
+   6. Write an audit log.
+   All reads happen before writes, as Firestore transactions require.
+
+k) postSale({idempotencyKey, lines, customerName?, customerPhone?, paymentMode, amountPaidPaise, discountPaise?, scheduleH?}). Owner, pharmacist, or cashier. Single Firestore transaction. All reads before all writes.
+   1. Validate input. Lines: 1 to 100, each with productId, batchId, quantity (positive integer). Only the owner may send discountPaise greater than 0. Cashiers cannot set unitPrice; the server always uses the batch's sellingPricePaise. Owners may send a unitPriceOverride with a reason, which is logged in auditLogs.
+   2. Read sales/{pharmacyId}_{idempotencyKey}. If it exists, return it unchanged (idempotent success). Never deduct stock twice.
+   3. Read every product and batch. Reject with failed-precondition and a clear message naming the product if: the product is archived; the batch is not active; the batch is expired; quantityOnHand < requested quantity. Include the available quantity in the message.
+   4. If any line's product has isScheduleH, and the pharmacy requires Schedule H details, require scheduleH with all three fields.
+   5. Compute server-side: unit prices from batches, line totals, GST per line (domain rule 2), discount allocation (domain rule 3), round-off (domain rule 4), grand total, change due (cash only; amountPaid must be >= total for cash, upi, and card; for credit, amountPaid may be 0 to total - 1). Ignore every client-supplied total and price.
+   6. Read pharmacies/{pharmacyId}, compute the invoice number from nextInvoiceSeq and the financial year, and increment nextInvoiceSeq.
+   7. Decrement each batch's quantityOnHand. Write a stockMovements sale_out entry per line with balanceAfter. Store costPricePaiseSnapshot from the batch.
+   8. Create the sale document with the shareToken generated by crypto.
+   9. Write an audit log.
+   10. Return { saleId, invoiceNumber, totalPaise, shareToken }.
+   If anything throws, the transaction writes nothing.
+
+l) cancelSale({saleId, reason}). Owner only. Reason is required (3 to 200 characters). In one transaction: read the sale; reject if already cancelled; for each line, increase the batch quantityOnHand by the sold quantity only if the batch still exists and was not written off (otherwise create an adjustment movement that explains why stock could not be restored); write sale_cancel_in movements; set status cancelled, cancelReason, cancelledAt, cancelledByUid; set shareRevoked = true; write an audit log. The invoice number is not reused. Never delete.
+
+m) changeBatchStatus({batchId, action, reason}). Owner or pharmacist. action is quarantine, return, or write_off. Quarantine and return keep quantity and change status. Write-off sets quantityOnHand to 0 and writes a write_off movement with the prior quantity as the delta. Reason is required for write-off and return. Audit log on every action.
+
+n) revokeShareLink({saleId}). Owner or pharmacist. Sets shareRevoked = true and writes an audit log. Generating a new link is done by rotating shareToken through rotateShareLink({saleId}), which replaces the token and returns it.
+
+o) getSharedInvoice({token}). Public callable, no login. App Check enforced. Rate limit by IP and token: 30 requests per minute. Look up the sale with a query on shareToken (add a unique index on shareToken in a separate lookup collection shareTokens/{token} that maps to saleId, so lookups are direct reads).
+   Return only: pharmacy name, address, GSTIN, drug licence number, invoice number, date, customer name, items (product name, strength, batch number, expiry MM/YYYY, quantity, unit price, GST percent, line total), GST, discount, round-off, total, payment mode, amount paid, status. Never return the pharmacy's other sales, phone numbers of other customers, membership data, or the owner's email.
+   If the token is unknown or revoked, return not-found with "This link is no longer active." Do not distinguish between unknown and revoked to the caller.
+
+p) exportPharmacyData({pharmacyId}). Owner only. Rate limit: 1 per hour. Produces CSV files for products, batches, sales, sale lines, purchases, and audit logs, returned as signed Cloud Storage URLs that expire in 15 minutes. The export is written to a private bucket path that only the owner can access.
+
+Scheduled function:
+q) dailyExpiryDigest (once per day, 06:00 Asia/Kolkata). Updates pharmacies/{id}/summary/expiry with counts: expired (active batches with stock and past expiry), expiring in 30 days, low stock. The dashboard reads this summary. Owners and pharmacists see these counts; the summary is recalculated on demand when the dashboard loads if it is more than 1 hour old.
+
+=====================================================================
+STAGE 4: AUTH, ONBOARDING, STAFF (client)
+=====================================================================
+- Pages: Sign up, Log in, Verify email (required before any action), Forgot password, Set up pharmacy, Select pharmacy (if several), Dashboard.
+- Sign up: email, password (min 8 characters), confirm password. Send verification email. Block app access until verified.
+- After login: call claimInvitations, then load memberships. No membership: go to Set up pharmacy. One membership: go to dashboard. Several: show a switcher in the header, and remember the last choice in sessionStorage only (never localStorage, since this is not sensitive data but keeping tenant state in memory is safer).
+- Set up pharmacy form: validation shown beside each field. Submit calls createPharmacy. Show progress and error states.
+- Settings (owner only): pharmacy details (updatePharmacy), invoice prefix, financial year, round-off toggle, Schedule H requirement toggle, staff list, invite staff (inviteStaff), change role, remove member. Non-owners who open these pages see "Permission denied" and no controls.
+- Sign out clears all in-memory state.
+
+=====================================================================
+STAGE 5: PRODUCTS AND BARCODE SCANNER
+=====================================================================
+Catalogue page
+- Searchable list with search across name, generic name, strength, and barcode. Filter by status (active, archived) and by verified.
+- Add and edit form with all product fields. Required: name, strength, dosage form, MRP (₹, converted to paise), GST percent, units per pack. MRP must be positive. Changing MRP or GST shows "This affects future sales only" and records an audit entry.
+- Archive button (owner and pharmacist). Archived products are hidden from POS and purchase search but kept for history.
+
+ScannerModal component
+- Props: open, onClose, onScan(barcode: string), keepOpen (default false).
+- Use html5-qrcode with Html5Qrcode and camera config preferring facingMode environment. If that fails, use the first available camera. Formats: EAN_13, EAN_8, UPC_A, UPC_E, QR_CODE.
+- Ignore the same value read again within 2 seconds.
+- Torch toggle when the track reports torch capability. Camera switch when more than one camera exists.
+- Stop the camera and release the media stream on close and on unmount, including when the page is hidden. Verify with a test that the stream's tracks are stopped.
+- Error states with exact messages:
+  - Permission denied: "Camera access is blocked. Allow camera access for this site in your browser settings, then try again."
+  - No camera: "No camera was found on this device."
+  - Not secure: "The camera needs a secure (HTTPS) connection."
+  - Unsupported browser: "This browser cannot open the camera. Use the typed entry below."
+- Always show a "Type barcode instead" field. Also keep a focused input that accepts USB or Bluetooth scanner keystrokes. It submits on Enter, and clears after each submit.
+- Buttons are at least 44px high with visible focus states.
+
+Scan page (flow)
+1. Normalise the input: trim, remove spaces and hyphens, keep digits only. If the result is not 8 to 14 digits, show "This does not look like a barcode. Check the number and try again."
+2. Call lookupBarcode({pharmacyId, barcode}). It returns the pharmacy catalogue match first, so the client never calls external services directly.
+3. Pharmacy catalogue match: open the product page with batches, stock, and expiry. Show a "Start sale" and "Add to purchase" action.
+4. source found from Open Food Facts or UPCitemDB: show a card "Suggested from {source}. Please confirm." with name, brand, quantity, image if provided, and the attribution text. Buttons: "Use this" and "Not this product".
+   "Use this" opens the product form pre-filled with name, brand, and quantity. The pharmacist must enter strength, dosage form, MRP, GST percent, and units per pack. The product is saved with upsertProduct, then linkBarcode saves the mapping with verified = true.
+5. lookup_unavailable: "Lookup service is unavailable right now. You can still add the product manually or try again later."
+6. notFound: "Product not found in your catalogue or public sources." Buttons: "Take photo of pack" and "Enter manually".
+7. Take photo of pack: <input type="file" accept="image/*" capture="environment">. Resize and compress in the browser to under 4 MB (max long edge 1600 px, JPEG quality 0.8). Call identifyFromPhoto. Show the fields in an editable form. Highlight each null or unreadable field in amber with the text "Not readable. Please type it." Show matching existing products (by brand and strength) so the user can select one instead of creating a duplicate.
+8. "Confirm" is the only way anything from the photo is saved. It calls upsertProduct with source = pharmacist_confirmed_photo, then linkBarcode if a barcode was scanned. The UI never shows AI output as verified before Confirm, and the product card shows the source label after saving.
+
+Rules
+- Never auto-create a product from a barcode alone.
+- Never fill strength, MRP, batch, or expiry from an external source. Only the pharmacist enters them.
+- After saving, the next scan of the same barcode must open the product from the catalogue with no external call. Test this by counting network calls.
+
+=====================================================================
+STAGE 6: PURCHASES
+=====================================================================
+- Purchases list: tabs for Draft and Posted. Posted purchases are read-only with a clear badge.
+- New purchase: supplier name, supplier invoice number (required, unique per supplier per pharmacy; warn on duplicate), purchase date (cannot be in the future).
+- Lines (max 100): product (search or scan), batch number (required; trimmed; max 30 characters), expiry (month and year picker; must be in the future; warn if under 60 days), quantity in units (positive integer), purchase price per unit (₹, must be positive, must not exceed MRP), selling price per unit (₹, defaults to MRP, must be at least purchase price and not above MRP).
+- Show per-line total (quantity × purchase price) and grand total. Validation messages next to each field.
+- Save draft: writes the purchase as draft through upsertPurchase (add this function, same validation, no stock change). Drafts are editable.
+- Post purchase: button disabled while posting, with a loading state. Calls postPurchase. If the response is batch_exists, show a dialog for each conflicting line: "Add to existing batch {n}" or "Create a separate batch (change the batch number)". Retry only after the user chooses.
+- Success message: "Purchase posted. {n} batches added to stock." Show only after the function returns success.
+
+=====================================================================
+STAGE 7: POINT OF SALE (most important)
+=====================================================================
+Screen layout
+- Left (desktop) or top (mobile): search box (name, generic name, strength, barcode), scan button, and results. Each result shows product name, strength, pack size, price per unit (MRP, tax-inclusive), and available units across eligible batches.
+- Right (desktop) or bottom sheet (mobile): cart.
+
+Cart
+- Each line: product name, strength, batch selected (dropdown listing batches with expiry MM/YYYY and available units; eligible batches only, ordered by earliest expiry; the earliest is auto-selected), quantity input (positive integer, cannot exceed available units), unit price (read-only; owners may edit with a required reason), line total, GST percent, remove button.
+- Stock warnings: amber when a batch has fewer than 5 units left after this sale; red and blocking when quantity exceeds available.
+- Expiry warning: amber when the selected batch expires within 60 days.
+- Schedule H lines show a badge. If required, a panel asks for prescriber name, prescriber registration number, and prescription date, with the message "Verify the prescription before completing this sale."
+
+Totals (shown live, computed client-side for display only; the server recalculates)
+- Subtotal (tax-inclusive), discount (owner only, with a reason field), round-off (if enabled), total payable, GST included (shown as "incl. GST ₹x").
+
+Payment
+- Mode: cash, UPI, card, credit. Amount received (₹). For cash, show change due. For credit, show balance due and require a customer name and phone.
+- Optional customer name and phone. Phone normalised to +91 format and validated (10 digits after +91).
+
+Completion
+- "Complete sale" button, disabled while processing and after a click until the response arrives.
+- One idempotency key (UUID v4) is generated when the cart is first started and reused for every retry of that cart. A new cart gets a new key. The key is stored in component state, not in storage.
+- Calls postSale. On success: show the invoice number, offer "Print", "Share link", and "New sale". On failure: show the server's message (for example "Only 3 units of Paracetamol 500 mg are available in batch B123. Reduce the quantity.") and keep the cart intact.
+- A network failure before the response leaves the cart intact and shows "We could not confirm the sale. Check sales history before trying again, so the bill is not duplicated." Do not auto-retry in a way that changes the key.
+
+=====================================================================
+STAGE 8: ALERTS AND DASHBOARD
+=====================================================================
+Alerts page with tabs:
+- Expired: active batches with stock where expiryDate < today. Actions for owners and pharmacists: quarantine, return (requires reason), write off (requires reason and confirmation).
+- Expiring soon: 0 to 30, 31 to 60, 61 to 90 days (tabs).
+- Low stock: products whose total quantity on active batches is below lowStockThreshold. Show current total and threshold.
+
+Each row: product name, strength, batch number, expiry MM/YYYY, quantity, days left (computed in Asia/Kolkata). Tapping opens the product.
+
+Dashboard cards: expired count, expiring within 30 days, low-stock count, today's sales total and bill count, and subscription status with trial end date. Cards read from the summary document and show "Updated at {time}".
+
+Empty states: "No expired stock. Good." and similar, not blank screens.
+
+=====================================================================
+STAGE 9: SALES HISTORY, INVOICES, SHARING
+=====================================================================
+Sales history
+- Newest first. Columns: date (IST), invoice number, customer (or "Walk-in"), total, payment mode, status. Filter by date range and payment mode. Search by invoice number (for members only).
+- Cancelled sales are shown with a strike-through and a badge.
+- Owner action: "Cancel sale" with a required reason and a confirmation step stating that stock will be restored.
+
+Invoice page (/sales/:saleId)
+- Print-friendly layout with pharmacy name, address, GSTIN, drug licence number, invoice number, date and time (IST), customer name (if any), items with product name, strength, batch number, expiry MM/YYYY, quantity, rate, GST percent, GST amount, line total, discount, round-off, total, payment mode, amount paid, change, and footer "Subject to Medical Zen terms". Cancelled invoices show "CANCELLED" across the page.
+- Print button uses the browser print dialog with a print stylesheet that hides navigation.
+
+Share (/i/:token)
+- Share button generates the link from shareToken: https://{domain}/i/{token}.
+- Public route /i/:token calls getSharedInvoice. It is the only route that does not require login. Set the meta tag robots noindex, and send Referrer-Policy: no-referrer for this route so tokens do not leak through referrers.
+- Revoked or unknown: show "This link is no longer active." with no other detail.
+- Owner and pharmacist: "Revoke link" and "New link" actions.
+- WhatsApp: opens https://wa.me/{phone without +} with a prefilled message "Your bill from {pharmacy name}, invoice {number}: {link}". Hide the button if no phone number is saved.
+
+Invoices are never reachable by invoice number alone. The member-only invoice route checks membership in the sale's pharmacy.
+
+=====================================================================
+STAGE 10: REPORTS
+=====================================================================
+Date range presets: today, last 7 days, this month, financial year to date, custom. All dates are Asia/Kolkata.
+
+Reports:
+- Sales summary: bill count (completed only), gross total, discounts, GST, round-off, payment split (cash, UPI, card, credit), credit outstanding. Cancelled sales are excluded and counted separately.
+- Top 10 products by revenue, with units sold.
+- Stock valuation: sum of quantityOnHand × purchasePricePaise across active batches, grouped by product, with a grand total.
+- Gross profit (labelled "estimate"): sum over completed sale lines of (lineTotalPaise − costPricePaiseSnapshot × quantity), with the taxable-amount basis clearly stated (GST excluded from revenue).
+- Expiry loss: value of batches written off in the period.
+
+Each report has CSV export with UTF-8 BOM so Excel opens it correctly, and columns in fixed order.
+
+Reconciliation requirement: the sales summary total must equal the sum of sales history totals for the same range, and the stock valuation must equal the sum of stockMovements balances. Add a "Reconciliation check" line on the reports page that shows Pass or Fail, computed from the data.
+
+=====================================================================
+STAGE 11: PWA, HOSTING, SECURITY HEADERS
+=====================================================================
+- Manifest: name "Medical Zen", short_name "MZ", theme_color teal (#0F766E), background_color #FFFFFF, display standalone, start_url "/", icons 192 and 512 px (teal square with a white "MZ"), plus a maskable 512 px icon.
+- Service worker (vite-plugin-pwa, injectManifest or generateSW): precache the app shell only. Runtime caching is explicitly NetworkOnly for requests to *.googleapis.com, *.firebaseio.com, cloudfunctions.net, and firestore.googleapis.com, so no business data is cached. Do not cache /i/* routes.
+- Install button in Settings when beforeinstallprompt is available. iPhone instructions: "Tap Share, then Add to Home Screen."
+- Update notification: when a new service worker is waiting, show "A new version is available. Reload to update." Reloading must not discard an unsaved cart. Warn first if a cart has items.
+- Online/offline indicator in the header. When offline: disable Complete sale, Post purchase, Confirm product, Cancel sale, and Identify from photo, with the message "You need internet to save bills. Please reconnect." Reads show the last loaded data with a "Showing data from {time}" note.
+- firebase.json hosting: SPA rewrite for all routes except /__/ paths. Headers for all paths: Strict-Transport-Security, X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy strict-origin-when-cross-origin, Permissions-Policy camera=(self) microphone=() geolocation=(). Add a Content-Security-Policy that allows only self, the Firebase domains, reCAPTCHA, Open Food Facts images, and the scanner library source. For /i/*, set Referrer-Policy no-referrer and Cache-Control no-store.
+- Environment: only VITE_FIREBASE_* values in the client. .env files and secrets are in .gitignore. No Gemini or UPCitemDB keys in any VITE_ variable.
+
+=====================================================================
+STAGE 12: PRIVACY, RETENTION, COMPLIANCE HOOKS
+=====================================================================
+(Not legal advice. Flag these for review by a qualified advisor before launch.)
+- Show a privacy notice at sign-up and in Settings: what customer data is collected (name and phone, optional), why, and who can see it.
+- Customer phone numbers are visible only to members of the pharmacy. They never appear on the public share page except the pharmacy's own customer on their own invoice, where it is masked (last 4 digits shown).
+- Settings page includes "Export my pharmacy's data" (exportPharmacyData) and a documented account-closure request process (email address field in Settings for the developer's contact).
+- Retention: store the pharmacy's retentionNote text. Sales and audit records are retained and never auto-deleted by the app.
+- Prescriber details (Schedule H) are stored only in the three fields defined in the data model. Do not store diagnoses or other patient health information.
+
+=====================================================================
+TESTING (run and report each one)
+=====================================================================
+Use the Firebase Emulator Suite (Firestore, Auth, Functions, Storage) with @firebase/rules-unit-testing and a functions test runner. Report each test as PASSED, FAILED, or NOT RUN. Never mark a test passed unless it ran.
+
+Security (rules)
+- Unauthenticated read of any business collection: denied.
+- Unverified email read: denied.
+- Pharmacy A member reads Pharmacy B products, batches, sales, purchases, memberships: denied.
+- Every client write to every business collection: denied, including by owners.
+- Removed member: denied.
+- barcodeCache, aiUsage, rateLimits: denied for all clients.
+
+Tenancy and roles (functions)
+- Cashier calls upsertProduct: permission-denied.
+- Pharmacist calls changeMemberRole: permission-denied.
+- Non-owner calls cancelSale, updatePharmacy, inviteStaff: permission-denied.
+- Owner removes the only owner: failed-precondition.
+- Invitation accepted only by a user with the verified invited email.
+
+Money and GST (unit tests with golden values)
+- MRP 11800 paise at 18% → taxable 10000, GST 1800.
+- MRP 11200 paise at 12% → taxable 10000, GST 1200.
+- Discount allocation across three lines sums exactly to the discount (test with awkward values, e.g. discount 100 paise across lines 333, 333, 334).
+- Round-off enabled: total is a whole rupee and round-off is stored.
+- Rounding half up: 0.5 paisa cases.
+- Credit sale with amountPaid less than total: accepted; cash with amountPaid less than total: rejected.
+
+Stock and concurrency (emulator)
+- Sell 3 from batch of 5: quantity becomes 2; one sale_out movement with balanceAfter 2.
+- Sell 6 from batch of 5: rejected; quantity unchanged; no movement written.
+- Same idempotencyKey submitted twice in parallel: exactly one sale; stock deducted once.
+- Two different carts competing for the last unit, submitted in parallel: exactly one succeeds, the other gets failed-precondition.
+- Simulated failure after the stock decrement (inject an error before the sale document write): quantity unchanged, no sale, no movement, invoice sequence unchanged.
+- Expired batch: rejected with a message naming the product.
+- Archived product: rejected.
+- Cashier sends a lower unitPrice: server uses the batch price; the sale total is correct.
+- Schedule H product without prescriber fields: rejected when the setting is on.
+- Cancel sale: stock restored; invoice number kept; sale status cancelled; second cancel rejected; share link revoked.
+- Expired subscription: every write returns subscription_inactive; reads succeed.
+
+Purchases
+- Post purchase with two batches of one product: two batch documents with correct quantities and two purchase_in movements.
+- Post the same purchase twice: second returns already_posted; no duplicate batches.
+- Batch number conflict: returns batch_exists; after "separate batch" choice, posting succeeds.
+
+Scanning and lookup
+- Saved barcode: lookupBarcode returns pharmacy_catalogue; no external HTTP call (assert with a mock).
+- Second scan after confirmation: no external call.
+- Food barcode not in catalogue (use a known OFF barcode from the test list): suggested with attribution; saved only after the pharmacist confirms.
+- Made-up valid-checksum barcode: notFound; second call served from cache.
+- Open Food Facts timeout (mocked): lookup_unavailable; nothing cached.
+- Invalid barcode (letters, 5 digits, bad checksum): invalid-argument.
+- Photo: parse failure returns parse_failed; 51st call in 24 hours returns resource-exhausted; nothing written to products.
+- Mocked Gemini response with an unexpected key: unexpected key dropped.
+
+Sharing
+- Valid token returns only that invoice fields; no other sales, no membership data, no owner email.
+- Revoked token: "no longer active".
+- Unknown token: same message as revoked.
+- Guessed invoice number on the public route: not found.
+- Token entropy check: 32+ characters, unique across 10,000 generated samples.
+
+Client and PWA (manual, on real devices, HTTPS hosting URL)
+- Camera opens on Android Chrome and iPhone Safari; the camera light turns off on close.
+- Permission denied message appears after blocking camera access.
+- Scanner works with a USB or Bluetooth barcode scanner typing into the focused field.
+- Install via Android Chrome and iPhone Add to Home Screen.
+- Offline banner appears; sales and purchases are disabled offline.
+- Share link opens in a private window without login.
+- Print invoice on a 58 mm thermal printer and on A4.
+
+Reports
+- Sales summary total equals the sum of sales history totals for the same range.
+- Stock valuation equals sum of stockMovements balances.
+- CSV exports open correctly in Excel with ₹ and Indian characters.
+
+=====================================================================
+DELIVERABLES (end with these)
+=====================================================================
+1. Repository tree with every file created or changed.
+2. firestore.rules, firestore.indexes.json, storage.rules, firebase.json.
+3. Every callable function: name, input schema, roles allowed, and error codes.
+4. Secrets required (GEMINI_API_KEY, UPCITEMDB_API_KEY) and how to set them with firebase functions:secrets:set.
+5. The test list above, with PASSED, FAILED, or NOT RUN for each item.
+6. Known limitations: no offline billing; v1 supports units only (no box-to-strip conversion); no payment gateway; Schedule H checks rely on the pharmacist.
+7. Anything unverified or incomplete, stated plainly.

@@ -1,0 +1,89 @@
+{
+  "ph_demo_001": {
+    "policy": {
+      "photoOcrEnabled": true,
+      "catalogueAssistEnabled": true,
+      "voiceTranscribeEnabled": true,
+      "insightsSummaryEnabled": true,
+      "maxCallsPerMinute": 12,
+      "maxDailyCalls": 120,
+      "dailyBudgetInr": 75
+    },
+    "usage": {
+      "dateIst": "2026-12-18",
+      "totalCalls": 6,
+      "byFeature": {
+        "photo_ocr": 0,
+        "catalogue_assist": 5,
+        "voice_transcribe": 0,
+        "insights_summary": 1,
+        "barcode_search": 0
+      },
+      "estimatedInputTokens": 2555,
+      "estimatedOutputTokens": 229,
+      "estimatedCostUsd": 0.000522,
+      "estimatedCostInr": 0.0445,
+      "blockedCalls": 0,
+      "lastErrorCode": "insights_failed",
+      "lastCallAt": "2026-12-18T08:41:43.906Z"
+    }
+  },
+  "default_pharmacy": {
+    "policy": {
+      "photoOcrEnabled": true,
+      "catalogueAssistEnabled": true,
+      "voiceTranscribeEnabled": true,
+      "insightsSummaryEnabled": true,
+      "maxCallsPerMinute": 12,
+      "maxDailyCalls": 120,
+      "dailyBudgetInr": 75
+    },
+    "usage": {
+      "dateIst": "2026-12-18",
+      "totalCalls": 3,
+      "byFeature": {
+        "photo_ocr": 0,
+        "catalogue_assist": 3,
+        "voice_transcribe": 0,
+        "insights_summary": 0,
+        "barcode_search": 0
+      },
+      "estimatedInputTokens": 286,
+      "estimatedOutputTokens": 0,
+      "estimatedCostUsd": 0.000043,
+      "estimatedCostInr": 0.0037,
+      "blockedCalls": 0,
+      "lastErrorCode": "catalogue_assist_failed",
+      "lastCallAt": "2026-12-18T08:38:27.195Z"
+    }
+  },
+  "0PG6bQyZYW4QtxrHIPC0": {
+    "policy": {
+      "photoOcrEnabled": true,
+      "catalogueAssistEnabled": true,
+      "voiceTranscribeEnabled": true,
+      "insightsSummaryEnabled": true,
+      "maxCallsPerMinute": 12,
+      "maxDailyCalls": 120,
+      "dailyBudgetInr": 75
+    },
+    "usage": {
+      "dateIst": "2026-12-20",
+      "totalCalls": 1,
+      "byFeature": {
+        "photo_ocr": 0,
+        "catalogue_assist": 1,
+        "voice_transcribe": 0,
+        "insights_summary": 0,
+        "barcode_search": 0
+      },
+      "estimatedInputTokens": 0,
+      "estimatedOutputTokens": 0,
+      "estimatedCostUsd": 0,
+      "estimatedCostInr": 0,
+      "blockedCalls": 0,
+      "lastErrorCode": null,
+      "lastCallAt": "2026-12-20T13:19:57.277Z"
+    }
+  }
+}

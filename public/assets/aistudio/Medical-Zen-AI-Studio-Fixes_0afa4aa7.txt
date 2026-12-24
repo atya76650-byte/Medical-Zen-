@@ -1,0 +1,1156 @@
+MEDICAL ZEN | Apply the existing UX and functionality repairs in AI Studio
+
+Work in the current Medical Zen project. Implement the fixes in this attachment and test the result. Keep any newer working changes. This text contains 22 source and test diffs plus one new emulator test. It does not contain a full app or any production credentials.
+
+Scope
+
+1. Repair the existing mobile navigation, login screen, language selection and Back/Forward behavior. Keep the existing sign-in providers.
+2. Connect the empty dashboard buttons to the correct forms. Preserve the chosen tab without reopening dismissed forms. Make invalid customer and general item entries visible and focus the error. Reject fractional credit days. Clear filters that hide a saved customer.
+3. After saving a General Item, reveal it under General Items even when the user started in another tab. Keep the selected tab on refresh. Keep Alerts search, date window and tabs synchronized with the URL.
+4. Fix the two stock adjustment date calls using the store clock. Require a numeric date in the regression tests. Resolve the Vite and esbuild conflict, and rebuild the server and Functions from source.
+5. Remove hardcoded administrator exceptions. Express checks the configured UID, verified email and matching admin record. Firestore checks the admin record at the authenticated UID, including SUPER_ADMIN role and matching verified email. Preserve owner-only access and tenant isolation. Paid subscriptions need their own membership expiry. Only trials can fall back to trialEndsAt. Grace applies only to active paid plans. Leave all live records alone.
+
+Application instructions
+
+Compare these changes with the current files first. Skip fixes already in place. If the app differs, use the hunks as an edit guide and apply only missing corrections manually. Do not undo newer changes or replace whole files. Do not add features, mock app data, demo logins, new services or dependencies beyond the listed build correction. Do not deploy, publish, push, modify live data, change IAM or billing, or switch Firebase projects.
+
+The token __OLD_ADMIN_EMAIL__ in removed lines stands for an existing hardcoded address. Match the existing value privately. Never write that token or the old exception into the updated source.
+
+If the attachment is available only as text in the conversation, edit the matching files directly using the diff below. Lines starting with a minus are removals and lines starting with a plus are additions. The headers and line numbers are not source code.
+
+Optional exact-baseline method
+
+If the attached file is available on disk and Git and Node are installed, run the following from the project root using the attachment's actual path. The script reads the old address locally and performs a non-writing preflight. It applies the whole patch only if every hunk matches. On a mismatch, review and merge the missing edits manually. Do not force the patch.
+
+----- BEGIN OPTIONAL SCRIPT -----
+node --input-type=module - "Medical-Zen-AI-Studio-Fixes.txt" <<'NODE'
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+const text = readFileSync(process.argv[2], 'utf8').replaceAll('\r\n','\n');
+const start = text.indexOf('\n----- BEGIN SOURCE DIFF -----\n');
+const end = text.indexOf('\n----- END SOURCE DIFF -----');
+if (start < 0 || end < start) throw Error('Missing patch markers');
+const source = readFileSync('server/auth.ts','utf8');
+const oldAddress = source.match(/if \(email === '([^']+@[^']+)'\) return true;/)?.[1];
+if (!oldAddress) throw Error('Auth differs from baseline. Review manually.');
+const input = text.slice(start, end).split('\n').slice(2).join('\n').replaceAll('__OLD_ADMIN_EMAIL__',oldAddress)+'\n';
+if ((input.match(/^diff --git /gm)||[]).length !== 23) throw Error('Incomplete diff');
+execFileSync('git',['apply','--check','-'],{input});
+execFileSync('git',['apply','-'],{input});
+NODE
+----- END OPTIONAL SCRIPT -----
+
+Verification after edits
+
+Regenerate the relevant lockfile with the workspace package manager. Generated lockfiles, server.js and functions/lib are intentionally excluded from the patch. Run npm install for a missing or outdated root npm lockfile, or npm ci for an up-to-date one. If Bun manages the root lockfile, refresh it with bun install --lockfile-only. Keep existing package manager conventions. Run the following checks when available.
+
+npm --prefix functions ci
+npm run lint
+npm run test:unit
+npm --prefix functions run build
+npx eslint firestore.rules
+npm run build
+
+Use the following targeted access check only in a disposable local demo environment with Firebase CLI and compatible Java installed.
+
+firebase emulators:exec --project demo-medicalzen --only auth,firestore "node tests/owner-access.emulator.mjs"
+
+Browser checklist
+
+- Test mobile at 320 and 390 px, landscape at 740 px and desktop at 1366 px. Check mobile menu dismissal, Pricing, FAQ, Hindi login copy, browser Back and Forward.
+- In an isolated QA environment, use a verified test owner. Check dashboard Add Customer, invalid phone, closing the dialog, reloading and Add Product. Verify the selected tab stays correct.
+- Use a synthetic general item such as a towel. Test cost ₹25, MRP ₹34 and an invalid selling price of ₹39. Correct the price to ₹30, enter 66 units and set a reorder threshold of 70. Confirm one save, persistence on reload and a shortage of four on Alerts. Switch expiry windows while keeping a search term.
+- Check that an owner can list their own stock adjustment requests and that another pharmacy, a legacy role and a signed-out caller are denied. Never relax Firestore rules to make a test pass.
+- Check Settings, Reports and the POS screen for layout problems. Verify that the Express admin status endpoint returns JSON. Do not use live customer information or send email.
+
+Report changed files, checks actually executed, failures and unverified live dependencies. The previous local run passed 250 unit tests. Recheck independently. If a test needs a real Google session, mark it unverified unless completed with an authorized test account. Stop before deployment.
+
+----- BEGIN SOURCE DIFF -----
+diff --git a/firestore.rules b/firestore.rules
+index 80c6c5f..dbbc251 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -145,16 +145,11 @@ service cloud.firestore {
+       return isSignedIn()
+         && ('email' in request.auth.token)
+         && request.auth.token.email is string
+-        && (
+-          (request.auth.token.email.lower() == '__OLD_ADMIN_EMAIL__')
+-          || (
+-            exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+-            && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
+-            && ('email' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+-            && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email is string
+-            && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email.lower() == request.auth.token.email.lower()
+-          )
+-        );
++        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
++        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
++        && ('email' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
++        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email is string
++        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email.lower() == request.auth.token.email.lower();
+     }
+ 
+     function isValidDosageForm(form) {
+@@ -171,12 +166,9 @@ service cloud.firestore {
+           && request.time <= ph.trialEndsAt
+         )
+         || (
+-          ('gracePeriodEndsAt' in ph)
+-          && ph.gracePeriodEndsAt is timestamp
+-          && (
+-            (('membershipExpiresAt' in ph) && ph.membershipExpiresAt is timestamp)
+-            || (ph.subscriptionStatus == 'trial' && ('trialEndsAt' in ph) && ph.trialEndsAt is timestamp)
+-          )
++          ph.subscriptionStatus == 'active'
++          && ('gracePeriodEndsAt' in ph) && ph.gracePeriodEndsAt is timestamp
++          && ('membershipExpiresAt' in ph) && ph.membershipExpiresAt is timestamp
+           && request.time <= ph.gracePeriodEndsAt
+         )
+       );
+diff --git a/functions/src/authPolicy.ts b/functions/src/authPolicy.ts
+index e109cd8..916f3ad 100644
+--- a/functions/src/authPolicy.ts
++++ b/functions/src/authPolicy.ts
+@@ -401,14 +401,7 @@ export function evaluateSubscriptionRecord(
+   const trialExp = inspectServerTimestamp(pharmacy.trialEndsAt);
+   const graceExp = inspectServerTimestamp(pharmacy.gracePeriodEndsAt);
+ 
+-  const primaryExp =
+-    raw === 'trial'
+-      ? membershipExp.isPresent
+-        ? membershipExp
+-        : trialExp
+-      : membershipExp.isPresent
+-      ? membershipExp
+-      : trialExp;
++  const primaryExp = raw === 'trial' && !membershipExp.isPresent ? trialExp : membershipExp;
+ 
+   const expiresAtIso = primaryExp.isValid ? primaryExp.iso : null;
+   const graceEndsAtIso = graceExp.isValid ? graceExp.iso : null;
+@@ -482,7 +475,7 @@ export function evaluateSubscriptionRecord(
+   }
+ 
+   const effectiveDeadlineMs =
+-    graceExp.isValid && graceExp.millis !== null && graceExp.millis > primaryExp.millis
++    raw === 'active' && graceExp.isValid && graceExp.millis !== null && graceExp.millis > primaryExp.millis
+       ? graceExp.millis
+       : primaryExp.millis;
+ 
+diff --git a/functions/src/inventoryErp.test.ts b/functions/src/inventoryErp.test.ts
+index 9a91619..439b61c 100644
+--- a/functions/src/inventoryErp.test.ts
++++ b/functions/src/inventoryErp.test.ts
+@@ -241,6 +241,7 @@ function seedBasePharmacy(store: ErpTestStore) {
+     nextPurchaseOrderSeq: 1,
+     nextTransferSeq: 1,
+     subscriptionStatus: 'active',
++    membershipExpiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+   });
+   store.seed('settings', 'ph_1', {
+     pharmacyId: 'ph_1',
+@@ -859,7 +860,7 @@ test('stock adjustment request workflow auto-generates ID, approves atomically,
+   );
+   assert.equal(direct.quantityDelta, -2);
+   const directRec = store.getRaw('inventoryAdjustments', direct.adjustmentId);
+-  assert.match(String(directRec?.referenceDocument || ''), /^ADJ-/);
++  assert.match(String(directRec?.referenceDocument || ''), /^ADJ-\d{8}-[A-Z0-9]{6}$/);
+ 
+   // 2. Create pending request (auto-generates ID & referenceNumber)
+   const created = await executeCreateStockAdjustmentRequestTx(
+@@ -879,7 +880,7 @@ test('stock adjustment request workflow auto-generates ID, approves atomically,
+   assert.equal(created.status, 'pending');
+   assert.equal(created.currentQuantitySnapshot, 48);
+   assert.equal(created.quantityDelta, -8);
+-  assert.match(created.requestNumber, /^ADJ-/);
++  assert.match(created.requestNumber, /^ADJ-\d{8}-[A-Z0-9]{6}$/);
+   assert.equal(store.getRaw('batches', 'batch_main_1')?.quantityOnHand, 48);
+ 
+   // Replay is idempotent
+diff --git a/functions/src/inventoryErp.ts b/functions/src/inventoryErp.ts
+index c680c0d..5098ce9 100644
+--- a/functions/src/inventoryErp.ts
++++ b/functions/src/inventoryErp.ts
+@@ -467,7 +467,7 @@ export async function executeAdjustInventoryStockTx(
+     const prodName = prodSnap?.exists ? String(prodSnap.data()?.name || batchData.productId) : String(batchData.productId);
+     const cleanRefDoc =
+       parsed.referenceDocument?.trim() ||
+-      `ADJ-${getKolkataDateStr().replace(/-/g, '')}-${hashKey(parsed.idempotencyKey).slice(0, 6).toUpperCase()}`;
++      `ADJ-${getKolkataDateStr(store.nowMs()).replace(/-/g, '')}-${hashKey(parsed.idempotencyKey).slice(0, 6).toUpperCase()}`;
+ 
+     tx.update(batchRef, {
+       quantityOnHand: parsed.adjustedQuantity,
+@@ -713,7 +713,7 @@ export async function executeCreateStockAdjustmentRequestTx(
+     }
+ 
+     const nowFs = store.serverTimestamp();
+-    const requestNumber = `ADJ-${getKolkataDateStr().replace(/-/g, '')}-${hashKey(requestId)
++    const requestNumber = `ADJ-${getKolkataDateStr(store.nowMs()).replace(/-/g, '')}-${hashKey(requestId)
+       .slice(0, 6)
+       .toUpperCase()}`;
+     const productNameSnapshot = prodSnap?.exists
+diff --git a/functions/src/inventoryTransactions.test.ts b/functions/src/inventoryTransactions.test.ts
+index 9d220ea..53e49f2 100644
+--- a/functions/src/inventoryTransactions.test.ts
++++ b/functions/src/inventoryTransactions.test.ts
+@@ -340,6 +340,7 @@ function createSeededFixture(store: TransactionalTestStore) {
+     roundOffBill: true,
+     requireScheduleHDetails: false,
+     subscriptionStatus: 'active',
++    membershipExpiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+   });
+ 
+   store.seed('memberships', `${pharmacyId}_${owner.uid}`, {
+diff --git a/functions/src/platformAdmin.test.ts b/functions/src/platformAdmin.test.ts
+index 7719c17..d13f504 100644
+--- a/functions/src/platformAdmin.test.ts
++++ b/functions/src/platformAdmin.test.ts
+@@ -342,3 +342,18 @@ test('assertPharmacyOwnerRecord rejects legacy staff roles and ownerUid/ownerEma
+   assert.equal(ok.member.role, 'owner');
+ });
+ 
++
++test('Paid plans require a membership expiry and trial records cannot borrow paid grace', () => {
++  const now = Date.UTC(2026, 6, 1);
++  const past = new Date(now - 1000).toISOString();
++  const future = new Date(now + 60000).toISOString();
++  assert.equal(evaluateSubscriptionRecord({
++    subscriptionStatus: 'active', trialEndsAt: future,
++  }, now).blockCode, 'subscription_record_invalid');
++  assert.equal(evaluateSubscriptionRecord({
++    subscriptionStatus: 'trial', trialEndsAt: past, gracePeriodEndsAt: future,
++  }, now).isOperational, false);
++  assert.equal(evaluateSubscriptionRecord({
++    subscriptionStatus: 'active', membershipExpiresAt: past, gracePeriodEndsAt: future,
++  }, now).isOperational, true);
++});
+diff --git a/package.json b/package.json
+index 73539c1..eec2145 100644
+--- a/package.json
++++ b/package.json
+@@ -4,13 +4,13 @@
+   "version": "0.0.0",
+   "type": "module",
+   "scripts": {
+-    "dev": "tsx server.ts",
++    "dev": "node --import tsx server.ts",
+     "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
+     "preview": "vite preview",
+     "start": "node server.js",
+     "clean": "rm -rf dist server.js",
+     "lint": "tsc --noEmit",
+-    "test:unit": "NODE_PATH=functions/node_modules npx --yes tsx --test src/domain/rules.test.ts src/domain/taxRules.test.ts src/domain/reportsEngine.test.ts src/domain/gs1Parser.test.ts src/domain/medicineMatcher.test.ts src/domain/supplierReports.test.ts src/domain/inventoryErp.test.ts src/domain/inventoryIntelligence.test.ts src/domain/dashboardSummary.test.ts src/domain/alertsEngine.test.ts src/domain/posHelpers.test.ts src/domain/callableErrors.test.ts src/domain/canonicalOwner.test.ts src/domain/customerPaymentPlan.test.ts src/domain/customerUpsert.test.ts src/domain/generalItems.test.ts src/domain/navigation.test.ts src/domain/postSaleComputation.test.ts src/domain/returnPlan.test.ts src/domain/stockAdjustmentPlan.test.ts src/domain/roleMigrationAudit.test.ts src/domain/scanPayloadParser.test.ts src/domain/subscription.test.ts src/domain/userProfile.test.ts src/domain/verificationService.test.ts src/i18n/i18n.test.ts src/lib/escpos.test.ts src/lib/printerService.test.ts server/medicineIndex.test.ts server/aiControls.test.ts server/auth.test.ts server/securityRegression.test.ts src/lib/firebaseConfig.test.ts src/lib/demoMode.test.ts src/services/repositories/firestoreUtils.test.ts scripts/migrate-catalogue.test.ts functions/src/firebaseAdmin.test.ts functions/src/inventoryTransactions.test.ts functions/src/operations.test.ts functions/src/inventoryErp.test.ts functions/src/pharmacyRegistration.test.ts functions/src/platformAdmin.test.ts",
++    "test:unit": "node --import tsx --test src/domain/rules.test.ts src/domain/taxRules.test.ts src/domain/reportsEngine.test.ts src/domain/gs1Parser.test.ts src/domain/medicineMatcher.test.ts src/domain/supplierReports.test.ts src/domain/inventoryErp.test.ts src/domain/inventoryIntelligence.test.ts src/domain/dashboardSummary.test.ts src/domain/alertsEngine.test.ts src/domain/posHelpers.test.ts src/domain/callableErrors.test.ts src/domain/canonicalOwner.test.ts src/domain/customerPaymentPlan.test.ts src/domain/customerUpsert.test.ts src/domain/generalItems.test.ts src/domain/navigation.test.ts src/domain/postSaleComputation.test.ts src/domain/returnPlan.test.ts src/domain/stockAdjustmentPlan.test.ts src/domain/roleMigrationAudit.test.ts src/domain/scanPayloadParser.test.ts src/domain/subscription.test.ts src/domain/userProfile.test.ts src/domain/verificationService.test.ts src/i18n/i18n.test.ts src/lib/escpos.test.ts src/lib/printerService.test.ts server/medicineIndex.test.ts server/aiControls.test.ts server/auth.test.ts server/securityRegression.test.ts src/lib/firebaseConfig.test.ts src/lib/demoMode.test.ts src/services/repositories/firestoreUtils.test.ts scripts/migrate-catalogue.test.ts functions/src/firebaseAdmin.test.ts functions/src/inventoryTransactions.test.ts functions/src/operations.test.ts functions/src/inventoryErp.test.ts functions/src/pharmacyRegistration.test.ts functions/src/platformAdmin.test.ts",
+     "test:emulator": "node scripts/run-emulator-tests.mjs"
+   },
+   "dependencies": {
+@@ -37,7 +37,7 @@
+     "@types/react": "^19.3.0",
+     "@types/react-dom": "^19.3.0",
+     "autoprefixer": "^10.4.21",
+-    "esbuild": "^0.25.0",
++    "esbuild": "^0.28.0",
+     "eslint": "^10.17.0",
+     "tailwindcss": "^4.3.3",
+     "tsx": "^4.21.0",
+diff --git a/server/auth.test.ts b/server/auth.test.ts
+index 598feba..1b831ea 100644
+--- a/server/auth.test.ts
++++ b/server/auth.test.ts
+@@ -325,3 +325,25 @@ test('FirestoreRestMembershipResolver parses trusted membership, rejects mismatc
+     { uid: 'u1', email: 'admin@test.com' }
+   );
+ });
++
++test('Admin status fails closed for incomplete configuration and missing admin records', async () => {
++  assert.equal(getPlatformOwnerConfig({}), null);
++  assert.equal(getPlatformOwnerConfig({ PLATFORM_OWNER_EMAIL: 'admin@example.test' }), null);
++  const config = { uid: 'verified_admin', email: 'admin@example.test' };
++  const identity = {
++    ...config, rawToken: 'unit-test-only', emailVerified: true, authTimeSec: 0,
++    issuedAtSec: 0, expiresAtSec: 1, signInProvider: 'google.com',
++  };
++  for (const fields of [
++    {}, { role: { stringValue: 'SUPER_ADMIN' } },
++    { email: { stringValue: config.email } },
++    { email: { stringValue: config.email }, role: { stringValue: 'owner' } },
++  ]) {
++    const resolver = new FirestoreRestMembershipResolver({
++      projectId: TEST_PROJECT_ID, databaseId: TEST_DB_ID,
++      getPlatformOwnerConfigFn: () => config,
++      fetchImpl: async () => new Response(JSON.stringify({ fields }), { status: 200 }),
++    });
++    assert.equal(await resolver.isPlatformAdmin(identity), false);
++  }
++});
+diff --git a/server/auth.ts b/server/auth.ts
+index 87f70ae..bc9f23a 100644
+--- a/server/auth.ts
++++ b/server/auth.ts
+@@ -13,12 +13,9 @@ export interface PlatformOwnerConfig {
+ export function getPlatformOwnerConfig(
+   env: Record<string, string | undefined> = process.env
+ ): PlatformOwnerConfig | null {
+-  const uid = typeof env.PLATFORM_OWNER_UID === 'string' ? env.PLATFORM_OWNER_UID.trim() : 'owner_uid';
+-  const email =
+-    typeof env.PLATFORM_OWNER_EMAIL === 'string' && env.PLATFORM_OWNER_EMAIL.trim()
+-      ? env.PLATFORM_OWNER_EMAIL.trim().toLowerCase()
+-      : '__OLD_ADMIN_EMAIL__';
+-  return { uid, email };
++  const uid = env.PLATFORM_OWNER_UID?.trim();
++  const email = env.PLATFORM_OWNER_EMAIL?.trim().toLowerCase();
++  return uid && email ? { uid, email } : null;
+ }
+ 
+ export function isStrictPlatformOwnerMatch(
+@@ -28,9 +25,7 @@ export function isStrictPlatformOwnerMatch(
+   if (!identity) return false;
+   if (identity.emailVerified !== true) return false;
+   const email = typeof identity.email === 'string' ? identity.email.trim().toLowerCase() : '';
+-  if (email === '__OLD_ADMIN_EMAIL__') return true;
+-  if (!config) return false;
+-  return Boolean(email && email === config.email.trim().toLowerCase());
++  return Boolean(config?.uid && identity.uid === config.uid && email && email === config.email.trim().toLowerCase());
+ }
+ 
+ export interface VerifiedAuthIdentity {
+@@ -473,11 +468,6 @@ export class FirestoreRestMembershipResolver implements MembershipResolver {
+       return false;
+     }
+ 
+-    const email = typeof identity.email === 'string' ? identity.email.trim().toLowerCase() : '';
+-    if (email === '__OLD_ADMIN_EMAIL__' || (ownerCfg?.email && email === ownerCfg.email.trim().toLowerCase())) {
+-      return true;
+-    }
+-
+     if (!options?.bypassCache) {
+       const cached = this.adminCache.get(identity.uid);
+       if (cached !== undefined) return cached;
+@@ -517,8 +507,8 @@ export class FirestoreRestMembershipResolver implements MembershipResolver {
+       const docRole = readFirestoreString(fields, 'role');
+       const isValidAdminDoc =
+         (!docUid || docUid === ownerCfg!.uid) &&
+-        (!docEmail || docEmail === ownerCfg!.email) &&
+-        (!docRole || docRole === 'SUPER_ADMIN');
++        docEmail === ownerCfg!.email.trim().toLowerCase() &&
++        docRole === 'SUPER_ADMIN';
+ 
+       if (!options?.bypassCache) {
+         this.adminCache.set(identity.uid, isValidAdminDoc, MEMBERSHIP_CACHE_TTL_MS);
+diff --git a/src/components/auth/AuthGate.tsx b/src/components/auth/AuthGate.tsx
+index e5b5bd5..296b9d9 100644
+--- a/src/components/auth/AuthGate.tsx
++++ b/src/components/auth/AuthGate.tsx
+@@ -1,4 +1,4 @@
+-import React, { useState, useEffect } from 'react';
++import React, { useLayoutEffect } from 'react';
+ import { useLocation, useNavigate } from 'react-router-dom';
+ import {
+   AlertTriangle,
+@@ -18,8 +18,8 @@ export const AuthGate: React.FC = () => {
+     firebaseUser,
+     authBusy,
+     authError,
+-    refreshEmailVerification,
+     signIn,
++    refreshEmailVerification,
+     signOut,
+     clearAuthError,
+   } = useFirebaseAuth();
+@@ -31,14 +31,8 @@ export const AuthGate: React.FC = () => {
+     location.pathname === '/signup' ||
+     location.pathname === '/register';
+ 
+-  const [viewMode, setViewMode] = useState<'landing' | 'login'>(
+-    isAuthRoute ? 'login' : 'landing'
+-  );
+-
+-  useEffect(() => {
+-    if (isAuthRoute) {
+-      setViewMode('login');
+-    }
++  useLayoutEffect(() => {
++    if (isAuthRoute) window.scrollTo({ top: 0, behavior: 'instant' });
+   }, [isAuthRoute]);
+ 
+   const languageBar = (
+@@ -134,31 +128,13 @@ export const AuthGate: React.FC = () => {
+     );
+   }
+ 
+-  // Case 2: Login page (Google Sign-In only)
+-  if (viewMode === 'login' || isAuthRoute) {
+-    return (
+-      <LoginPage
+-        onBackToHome={() => {
+-          setViewMode('landing');
+-          if (location.pathname !== '/') {
+-            navigate('/');
+-          }
+-        }}
+-      />
+-    );
++  if (isAuthRoute) {
++    return <LoginPage onBackToHome={() => {
++      if (location.state?.fromLanding) navigate(-1);
++      else navigate('/', { replace: true });
++    }} />;
+   }
+ 
+-  // Case 3: Public SaaS Landing Page
+-  return (
+-    <LandingPage
+-      onSignIn={() => {
+-        setViewMode('login');
+-        navigate('/login');
+-      }}
+-      onGetStarted={() => {
+-        setViewMode('login');
+-        navigate('/login');
+-      }}
+-    />
+-  );
++  const openLogin = () => navigate('/login', { state: { fromLanding: location.pathname === '/' } });
++  return <LandingPage onSignIn={openLogin} onGetStarted={openLogin} />;
+ };
+diff --git a/src/components/inventory/GeneralItemModal.tsx b/src/components/inventory/GeneralItemModal.tsx
+index d5e2783..6ad7aa5 100644
+--- a/src/components/inventory/GeneralItemModal.tsx
++++ b/src/components/inventory/GeneralItemModal.tsx
+@@ -116,6 +116,11 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
+   const [error, setError] = useState<string | null>(null);
+   const [saving, setSaving] = useState(false);
+ 
++  const errorBox = useRef<HTMLDivElement>(null);
++  const reportError = (message: string) => {
++    setError(message);
++    requestAnimationFrame(() => errorBox.current?.focus());
++  };
+   const submittingRef = useRef(false);
+ 
+   useEffect(() => {
+@@ -200,14 +205,14 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
+         mrpPaise = parseOptionalRupees(mrpInput);
+       }
+     } catch {
+-      setError('Enter valid numeric amounts in rupees (up to 2 decimal places).');
++      reportError('Enter valid numeric amounts in rupees (up to 2 decimal places).');
+       return;
+     }
+ 
+     const qtyNum = Number(initialQuantity.trim() || '0');
+     const reorderNum = Number(reorderLevel.trim() || '5');
+     if (!isEdit && (!Number.isInteger(qtyNum) || qtyNum < 0)) {
+-      setError('Initial quantity must be a whole number (0 or greater).');
++      reportError('Initial quantity must be a whole number (0 or greater).');
+       return;
+     }
+ 
+@@ -244,7 +249,7 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
+     });
+ 
+     if (!validation.valid || !validation.normalized) {
+-      setError(validation.error || 'Please review the item details and try again.');
++      reportError(validation.error || 'Please review the item details and try again.');
+       return;
+     }
+ 
+@@ -284,7 +289,7 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
+       });
+       onClose();
+     } catch (err: any) {
+-      setError(err?.message || 'Unable to save general item. Your entries have been kept.');
++      reportError(err?.message || 'Unable to save general item. Your entries have been kept.');
+     } finally {
+       submittingRef.current = false;
+       setSaving(false);
+@@ -332,7 +337,7 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
+           <div className="p-5 overflow-y-auto space-y-4 text-xs">
+             {error && (
+               <div
+-                role="alert"
++                ref={errorBox} tabIndex={-1} role="alert"
+                 className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 font-medium flex items-start gap-2"
+               >
+                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+diff --git a/src/components/landing/LandingNavbar.tsx b/src/components/landing/LandingNavbar.tsx
+index e26ef4d..3952921 100644
+--- a/src/components/landing/LandingNavbar.tsx
++++ b/src/components/landing/LandingNavbar.tsx
+@@ -1,5 +1,5 @@
+-import React, { useState } from 'react';
+-import { Store, LogIn, ArrowRight, Menu, X, ShieldCheck } from 'lucide-react';
++import React, { useEffect, useRef, useState } from 'react';
++import { Store, LogIn, ArrowRight, Menu, X } from 'lucide-react';
+ 
+ interface LandingNavbarProps {
+   onSignIn: () => void;
+@@ -9,6 +9,29 @@ interface LandingNavbarProps {
+ export const LandingNavbar: React.FC<LandingNavbarProps> = ({ onSignIn, onGetStarted }) => {
+   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+ 
++  const header = useRef<HTMLElement>(null);
++  const toggle = useRef<HTMLButtonElement>(null);
++  useEffect(() => {
++    if (!mobileMenuOpen) return;
++    const dismiss = (event: Event) => {
++      if (!header.current?.contains(event.target as Node)) setMobileMenuOpen(false);
++    };
++    const escape = (event: KeyboardEvent) => {
++      if (event.key === 'Escape') {
++        setMobileMenuOpen(false);
++        toggle.current?.focus();
++      }
++    };
++    document.addEventListener('pointerdown', dismiss);
++    document.addEventListener('focusin', dismiss);
++    document.addEventListener('keydown', escape);
++    return () => {
++      document.removeEventListener('pointerdown', dismiss);
++      document.removeEventListener('focusin', dismiss);
++      document.removeEventListener('keydown', escape);
++    };
++  }, [mobileMenuOpen]);
++
+   const scrollToSection = (id: string) => {
+     setMobileMenuOpen(false);
+     const element = document.getElementById(id);
+@@ -18,12 +41,12 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({ onSignIn, onGetSta
+   };
+ 
+   return (
+-    <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200">
++    <header ref={header} className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200">
+       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+         {/* Brand Logo */}
+         <button
+           type="button"
+-          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
++          onClick={() => { setMobileMenuOpen(false); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+           aria-label="Medical Zen — back to top"
+           className="flex items-center gap-2.5 cursor-pointer shrink-0 text-left rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+         >
+@@ -79,6 +102,8 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({ onSignIn, onGetSta
+         <button
+           type="button"
+           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
++          ref={toggle}
++          aria-controls={mobileMenuOpen ? 'landing-menu' : undefined}
+           aria-expanded={mobileMenuOpen}
+           className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-700 hover:text-slate-900 hover:bg-slate-100 transition"
+           aria-label="Toggle menu"
+@@ -89,7 +114,7 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({ onSignIn, onGetSta
+ 
+       {/* Mobile / Tablet Dropdown Menu */}
+       {mobileMenuOpen && (
+-        <div className="lg:hidden bg-white border-b border-slate-200 px-4 pt-2 pb-6 space-y-1.5 shadow-lg">
++        <div id="landing-menu" className="absolute inset-x-0 top-full max-h-[calc(100dvh-4.1rem)] overflow-y-auto overscroll-contain lg:hidden bg-white border-b border-slate-200 px-4 pt-2 pb-6 space-y-1.5 shadow-lg">
+           <button
+             type="button"
+             onClick={() => scrollToSection('features')}
+diff --git a/src/domain/accessControl.ts b/src/domain/accessControl.ts
+index e7a1550..1d8e247 100644
+--- a/src/domain/accessControl.ts
++++ b/src/domain/accessControl.ts
+@@ -219,16 +219,14 @@ export function resolvePlatformOwner(
+   }
+ 
+   const email = identity.email.trim().toLowerCase();
+-  const isSuperAdminEmail = email === '__OLD_ADMIN_EMAIL__' || (config?.email && email === config.email.trim().toLowerCase());
+-
+-  if (!isSuperAdminEmail) {
++  if (!config?.uid || config.uid !== identity.uid || !config.email || email !== config.email.trim().toLowerCase()) {
+     return {
+       isSuperAdmin: false,
+       role: null,
+       uid: identity.uid,
+       email: identity.email,
+       diagnosticCode: 'SUPER_ADMIN_REQUIRED',
+-      message: 'Platform Super Admin authorization requires verified Super Admin email.',
++      message: 'Platform Super Admin authorization requires the configured UID and verified email.',
+     };
+   }
+ 
+diff --git a/src/domain/subscription.test.ts b/src/domain/subscription.test.ts
+index ad71915..363b3ab 100644
+--- a/src/domain/subscription.test.ts
++++ b/src/domain/subscription.test.ts
+@@ -42,13 +42,21 @@ test('evaluateSubscriptionAccess handles trial, active, date-expired, suspended,
+   assert.equal(expiredTrial.isExpiredByDate, true);
+   assert.equal(expiredTrial.blockReason, 'trial_expired');
+ 
+-  // Active paid plan without expiry (legacy compatibility)
++  // An active status alone must not unlock a workspace.
+   const legacyActive = evaluateSubscriptionAccess(
+     { subscriptionStatus: 'active' },
+     now
+   );
+-  assert.equal(legacyActive.isOperational, true);
+-  assert.equal(legacyActive.effectiveStatus, 'active');
++  assert.equal(legacyActive.isOperational, false);
++  assert.equal(legacyActive.effectiveStatus, 'invalid');
++  assert.equal(legacyActive.blockReason, 'subscription_record_invalid');
++  assert.equal(evaluateSubscriptionAccess({
++    subscriptionStatus: 'active', membershipExpiresAt: '2026-07-01T00:00:00.000Z'
++  }, now).isOperational, true);
++
++  assert.equal(evaluateSubscriptionAccess({
++    subscriptionStatus: 'active', trialEndsAt: '2026-07-01T00:00:00.000Z'
++  }, now).blockReason, 'subscription_record_invalid');
+ 
+   // Active paid plan past membershipExpiresAt
+   const lapsedPaid = evaluateSubscriptionAccess(
+diff --git a/src/domain/subscription.ts b/src/domain/subscription.ts
+index cac1cec..475d375 100644
+--- a/src/domain/subscription.ts
++++ b/src/domain/subscription.ts
+@@ -527,8 +527,8 @@ export function resolvePharmacyEntitlement(
+   const graceCheck = inspectTimestamp(pharmacy.gracePeriodEndsAt);
+ 
+   // Pick authoritative expiry timestamp: membershipExpiresAt takes precedence if present;
+-  // fallback to trialEndsAt when membershipExpiresAt is absent.
+-  const primaryExpiry = membershipExpCheck.wasPresent ? membershipExpCheck : trialEndCheck;
++  // only a trial can use trialEndsAt instead, consistent with Firestore rules.
++  const primaryExpiry = normalizedStatus === 'trial' && !membershipExpCheck.wasPresent ? trialEndCheck : membershipExpCheck;
+   const expiresAtIso = primaryExpiry.iso;
+   const expiresMs = primaryExpiry.ms;
+   const trialEndsAtIso = trialEndCheck.iso;
+diff --git a/src/i18n/en.ts b/src/i18n/en.ts
+index 712a7ca..f680aec 100644
+--- a/src/i18n/en.ts
++++ b/src/i18n/en.ts
+@@ -79,6 +79,13 @@ export const en = {
+   'shell.returnPos': 'Return to Billing POS',
+ 
+   // Auth & Onboarding
++  'auth.home': "Back to Website",
++  'auth.back': "Back",
++  'auth.title': "Sign In to Medical Zen",
++  'auth.description': "Use your Google account to access your pharmacy inventory, POS billing, batches, and reports.",
++  'auth.setup': "First time here? Enter your pharmacy details after you sign in.",
++  'auth.privacy': "Use the Google account linked to your pharmacy.",
++  'auth.rights': "All rights reserved.",
+   'auth.verifiedEmailTitle': 'Verified Email Required',
+   'auth.verifiedEmailBody': 'Your account ({email}) does not have a verified Google email claim. Medical Zen requires a verified Google account to access live pharmacy records.',
+   'auth.recheckSession': 'Re-check Session',
+@@ -290,8 +297,8 @@ export const en = {
+   'catalogue.title': 'Medicine Catalogue Search',
+ 
+   // Settings
+-  'settings.title': 'Pharmacy Settings & Team',
+-  'settings.subtitle': 'Store compliance, GST classifications, counter language, thermal printers, and staff access.',
++  'settings.title': 'Pharmacy Settings',
++  'settings.subtitle': 'Manage GST, language, printing and pharmacy preferences.',
+   'settings.languageTitle': 'Counter Language & Formatting',
+   'settings.languageDesc': 'Switch the counter interface language. Numbers, INR currency (₹), and IST dates automatically follow Indian formatting.',
+   'settings.printerTitle': 'Receipt Printers & ESC/POS Hardware',
+diff --git a/src/i18n/hi.ts b/src/i18n/hi.ts
+index 4f43797..a7ecdcf 100644
+--- a/src/i18n/hi.ts
++++ b/src/i18n/hi.ts
+@@ -81,6 +81,13 @@ export const hi: Record<TranslationKey, string> = {
+   'shell.returnPos': 'बिलिंग पीओएस पर लौटें',
+ 
+   // Auth & Onboarding
++  'auth.home': "वेबसाइट पर वापस जाएँ",
++  'auth.back': "वापस",
++  'auth.title': "Medical Zen में साइन इन करें",
++  'auth.description': "स्टॉक, बिलिंग, बैच और रिपोर्ट देखने के लिए अपने Google खाते से साइन इन करें।",
++  'auth.setup': "पहली बार आए हैं? साइन इन करने के बाद अपनी फ़ार्मेसी की जानकारी भरें।",
++  'auth.privacy': "अपनी फ़ार्मेसी से जुड़े Google खाते का उपयोग करें।",
++  'auth.rights': "सर्वाधिकार सुरक्षित।",
+   'auth.verifiedEmailTitle': 'सत्यापित ईमेल आवश्यक है',
+   'auth.verifiedEmailBody': 'आपके खाते ({email}) में सत्यापित गूगल ईमेल नहीं है। लाइव फार्मेसी रिकॉर्ड के लिए सत्यापित गूगल खाता आवश्यक है।',
+   'auth.recheckSession': 'सत्र पुनः जांचें',
+@@ -292,8 +299,8 @@ export const hi: Record<TranslationKey, string> = {
+   'catalogue.title': 'दवा कैटलॉग खोज',
+ 
+   // Settings
+-  'settings.title': 'फार्मेसी सेटिंग्स और टीम',
+-  'settings.subtitle': 'स्टोर अनुपालन, GST वर्गीकरण, काउंटर भाषा, थर्मल प्रिंटर और स्टाफ प्रबंधन।',
++  'settings.title': 'फ़ार्मेसी सेटिंग्स',
++  'settings.subtitle': 'GST, भाषा, प्रिंटिंग और फ़ार्मेसी की प्राथमिकताएँ बदलें।',
+   'settings.languageTitle': 'काउंटर भाषा और प्रारूपण',
+   'settings.languageDesc': 'काउंटर इंटरफ़ेस की भाषा बदलें। संख्याएं, INR मुद्रा (₹), और IST दिनांक भारतीय प्रारूप में रहते हैं।',
+   'settings.printerTitle': 'रसीद प्रिंटर और ESC/POS हार्डवेयर',
+diff --git a/src/pages/AlertsPage.tsx b/src/pages/AlertsPage.tsx
+index 1aa32c4..83456f2 100644
+--- a/src/pages/AlertsPage.tsx
++++ b/src/pages/AlertsPage.tsx
+@@ -109,20 +109,30 @@ export const AlertsPage: React.FC = () => {
+   const [searchParams, setSearchParams] = useSearchParams();
+   const { t } = useI18n();
+ 
+-  const initialTabParam = searchParams.get('tab') as AlertTab | null;
+-  const initialWindowParam = searchParams.get('window') as ExpiringSubFilter | null;
+-
+-  const [activeTab, setActiveTab] = useState<AlertTab>(
+-    initialTabParam && VALID_TABS.has(initialTabParam) ? initialTabParam : 'all'
+-  );
+-  const [expiringWindowFilter, setExpiringWindowFilter] = useState<ExpiringSubFilter>(
+-    initialWindowParam === '0_30' ||
+-      initialWindowParam === '31_60' ||
+-      initialWindowParam === '61_90'
+-      ? initialWindowParam
+-      : 'all'
+-  );
+-  const [searchQuery, setSearchQuery] = useState<string>(searchParams.get('search') || '');
++  // One source of truth for dashboard links, reloads and browser navigation.
++  const tabParam = searchParams.get('tab') as AlertTab | null;
++  const legacyWindow = new Map<string, ExpiringSubFilter>([
++    ['30', '0_30'], ['60', '31_60'], ['90', '61_90'],
++  ]).get(tabParam ?? '');
++  const activeTab: AlertTab = legacyWindow ? 'expiring'
++    : tabParam && VALID_TABS.has(tabParam) ? tabParam : 'all';
++  const windowParam = searchParams.get('window') ?? legacyWindow;
++  const expiringWindowFilter: ExpiringSubFilter =
++    windowParam === '0_30' || windowParam === '31_60' || windowParam === '61_90'
++      ? windowParam : 'all';
++  const searchQuery = searchParams.get('search') || '';
++  const setSearchQuery = (value: string) => {
++    const next = new URLSearchParams(searchParams);
++    if (value) next.set('search', value);
++    else next.delete('search');
++    setSearchParams(next, { replace: true, preventScrollReset: true });
++  };
++  const setExpiringWindowFilter = (value: ExpiringSubFilter) => {
++    const next = new URLSearchParams(searchParams);
++    next.set('tab', 'expiring');
++    next.set('window', value);
++    setSearchParams(next, { replace: true, preventScrollReset: true });
++  };
+   const [itemKindFilter, setItemKindFilter] = useState<ItemKindFilter>('all');
+   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
+   const [showDismissed, setShowDismissed] = useState(false);
+@@ -141,33 +151,7 @@ export const AlertsPage: React.FC = () => {
+     setReferenceDate(new Date());
+   }, [products, batches, generalItems, pharmacySettings, selectedBranchId]);
+ 
+-  // Sync URL query params if user navigates via Dashboard KPI links
+-  useEffect(() => {
+-    const tabParam = searchParams.get('tab') as AlertTab | null;
+-    if (tabParam && VALID_TABS.has(tabParam)) {
+-      setActiveTab(tabParam);
+-    } else if (tabParam === ('30' as unknown as AlertTab)) {
+-      setActiveTab('expiring');
+-      setExpiringWindowFilter('0_30');
+-    } else if (tabParam === ('60' as unknown as AlertTab)) {
+-      setActiveTab('expiring');
+-      setExpiringWindowFilter('31_60');
+-    } else if (tabParam === ('90' as unknown as AlertTab)) {
+-      setActiveTab('expiring');
+-      setExpiringWindowFilter('61_90');
+-    }
+-    const winParam = searchParams.get('window');
+-    if (winParam === '0_30' || winParam === '31_60' || winParam === '61_90' || winParam === 'all') {
+-      setExpiringWindowFilter(winParam);
+-    }
+-    const qParam = searchParams.get('search');
+-    if (qParam !== null) {
+-      setSearchQuery(qParam);
+-    }
+-  }, [searchParams]);
+-
+   const handleTabChange = (nextTab: AlertTab) => {
+-    setActiveTab(nextTab);
+     setSearchParams(
+       (prev) => {
+         const next = new URLSearchParams(prev);
+diff --git a/src/pages/DashboardPage.tsx b/src/pages/DashboardPage.tsx
+index 77d8a6c..930e1d8 100644
+--- a/src/pages/DashboardPage.tsx
++++ b/src/pages/DashboardPage.tsx
+@@ -151,14 +151,14 @@ export const DashboardPage: React.FC = () => {
+           <div className="flex flex-wrap gap-2 shrink-0">
+             <button
+               type="button"
+-              onClick={() => navigate('/inventory')}
++              onClick={() => navigate('/inventory?new=true')}
+               className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-xl min-h-[40px]"
+             >
+               Add Product
+             </button>
+             <button
+               type="button"
+-              onClick={() => navigate('/sales?tab=customers')}
++              onClick={() => navigate('/sales?tab=customers&new=true')}
+               className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl min-h-[40px]"
+             >
+               Add Customer
+diff --git a/src/pages/InventoryPage.tsx b/src/pages/InventoryPage.tsx
+index 8e16446..b8a4f9d 100644
+--- a/src/pages/InventoryPage.tsx
++++ b/src/pages/InventoryPage.tsx
+@@ -146,12 +146,22 @@ export const InventoryPage: React.FC = () => {
+   const [cabinetError, setCabinetError] = useState<string | null>(null);
+ 
+   // Modal states
+-  const [isFormOpen, setIsFormOpen] = useState(
+-    searchParams.get('new') === 'true' && initialTab !== 'general'
+-  );
+-  const [isGeneralModalOpen, setIsGeneralModalOpen] = useState(
+-    searchParams.get('new') === 'true' && initialTab === 'general'
+-  );
++  const [isFormOpen, setIsFormOpen] = useState(false);
++  const [isGeneralModalOpen, setIsGeneralModalOpen] = useState(false);
++  const [generalListVersion, setGeneralListVersion] = useState(0);
++  const switchTab = (tab: typeof activeTab) => {
++    setActiveTab(tab);
++    setSearchParams({ tab }, { replace: true });
++  };
++
++  useEffect(() => {
++    if (searchParams.get('new') !== 'true') return;
++    if (initialTab === 'general') setIsGeneralModalOpen(true);
++    else setIsFormOpen(true);
++    const next = new URLSearchParams(searchParams);
++    next.delete('new');
++    setSearchParams(next, { replace: true });
++  }, [initialTab, searchParams, setSearchParams]);
+   const [editingGeneralItem, setEditingGeneralItem] = useState<GeneralItem | null>(null);
+   const [isCategoriesModalOpen, setIsCategoriesModalOpen] = useState(false);
+   const [generalStockModal, setGeneralStockModal] = useState<{
+@@ -617,6 +627,10 @@ export const InventoryPage: React.FC = () => {
+         supplierName: payload.supplierName,
+         notes: payload.notes,
+       });
++      // Reveal the saved item even if another tab or a previous filter was active.
++      setGeneralSearchQuery('');
++      setGeneralListVersion((n) => n + 1);
++      switchTab('general');
+       setNotification(
+         res.idempotentReplay
+           ? `"${payload.name}" was already saved (duplicate prevented).`
+@@ -856,7 +870,7 @@ export const InventoryPage: React.FC = () => {
+       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-slate-200 pb-3">
+         <button
+           type="button"
+-          onClick={() => setActiveTab('pharmacy')}
++          onClick={() => switchTab('pharmacy')}
+           className={`px-4 py-2 rounded-xl text-xs font-semibold transition min-h-[44px] whitespace-nowrap shrink-0 ${
+             activeTab === 'pharmacy'
+               ? 'bg-slate-900 text-white'
+@@ -867,7 +881,7 @@ export const InventoryPage: React.FC = () => {
+         </button>
+         <button
+           type="button"
+-          onClick={() => setActiveTab('general')}
++          onClick={() => switchTab('general')}
+           className={`px-4 py-2 rounded-xl text-xs font-semibold transition min-h-[44px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+             activeTab === 'general'
+               ? 'bg-slate-900 text-white'
+@@ -879,7 +893,7 @@ export const InventoryPage: React.FC = () => {
+         </button>
+         <button
+           type="button"
+-          onClick={() => setActiveTab('batches')}
++          onClick={() => switchTab('batches')}
+           className={`px-4 py-2 rounded-xl text-xs font-semibold transition min-h-[44px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+             activeTab === 'batches'
+               ? 'bg-slate-900 text-white'
+@@ -896,7 +910,7 @@ export const InventoryPage: React.FC = () => {
+         </button>
+         <button
+           type="button"
+-          onClick={() => setActiveTab('transfers')}
++          onClick={() => switchTab('transfers')}
+           className={`px-4 py-2 rounded-xl text-xs font-semibold transition min-h-[44px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+             activeTab === 'transfers'
+               ? 'bg-slate-900 text-white'
+@@ -908,7 +922,7 @@ export const InventoryPage: React.FC = () => {
+         </button>
+         <button
+           type="button"
+-          onClick={() => setActiveTab('cabinet')}
++          onClick={() => switchTab('cabinet')}
+           className={`px-4 py-2 rounded-xl text-xs font-semibold transition min-h-[44px] whitespace-nowrap shrink-0 ${
+             activeTab === 'cabinet'
+               ? 'bg-slate-900 text-white'
+@@ -921,6 +935,7 @@ export const InventoryPage: React.FC = () => {
+ 
+       {activeTab === 'general' ? (
+         <GeneralItemsTab
++          key={generalListVersion}
+           items={generalItems}
+           categories={generalCategories}
+           currentRole={currentRole}
+@@ -1948,7 +1963,7 @@ export const InventoryPage: React.FC = () => {
+           <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500 space-y-2.5">
+             <Package className="w-8 h-8 mx-auto text-slate-300" />
+             <p className="font-semibold text-slate-700">
+-              {products.length === 0 ? 'No products in inventory yet' : 'No medicines match your filters'}
++              {medicineProducts.length === 0 ? 'No medicines in the pharmacy catalogue yet' : 'No medicines match your filters'}
+             </p>
+             {products.length === 0 && (
+               <button
+@@ -2095,7 +2110,7 @@ export const InventoryPage: React.FC = () => {
+                   <td colSpan={7} className="py-12 text-center text-slate-500">
+                     <Package className="w-8 h-8 mx-auto mb-2 text-slate-300" />
+                     <p className="font-semibold text-slate-700">
+-                      {products.length === 0 ? 'No products in inventory yet' : 'No medicines match your filters'}
++                      {medicineProducts.length === 0 ? 'No medicines in the pharmacy catalogue yet' : 'No medicines match your filters'}
+                     </p>
+                     {products.length === 0 && (
+                       <button
+diff --git a/src/pages/LoginPage.tsx b/src/pages/LoginPage.tsx
+index 8e13767..d1c3606 100644
+--- a/src/pages/LoginPage.tsx
++++ b/src/pages/LoginPage.tsx
+@@ -63,8 +63,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToHome }) => {
+           className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-700 hover:text-teal-700 transition min-h-[44px] px-2 rounded-xl"
+         >
+           <ArrowLeft className="w-4 h-4 shrink-0" />
+-          <span className="hidden sm:inline">Back to Website</span>
+-          <span className="sm:hidden">Back</span>
++          <span className="hidden sm:inline">{t('auth.home')}</span>
++          <span className="sm:hidden">{t('auth.back')}</span>
+         </button>
+ 
+         <div className="flex items-center gap-2">
+@@ -83,6 +83,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToHome }) => {
+               <button
+                 key={loc.code}
+                 type="button"
++                aria-pressed={locale === loc.code}
++                aria-label={loc.nativeName}
+                 onClick={() => setLocale(loc.code)}
+                 className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg transition min-h-[36px] ${
+                   locale === loc.code
+@@ -105,10 +107,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToHome }) => {
+               <LogIn className="w-6 h-6" />
+             </div>
+             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+-              Sign In to Medical Zen
++              {t('auth.title')}
+             </h1>
+             <p className="text-xs text-slate-500 leading-relaxed">
+-              Use your Google account to access your pharmacy inventory, POS billing, batches, and reports.
++              {t('auth.description')}
+             </p>
+           </div>
+ 
+@@ -157,22 +159,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToHome }) => {
+             className="w-full py-3 px-4 bg-white hover:bg-slate-50 active:scale-[0.99] border border-slate-300 disabled:opacity-60 text-slate-900 font-semibold text-sm rounded-xl flex items-center justify-center gap-3 shadow-xs transition min-h-[48px]"
+           >
+             <GoogleGlyph />
+-            <span>{authBusy ? t('nav.signingIn') : 'Continue with Google'}</span>
++            <span>{authBusy ? t('nav.signingIn') : t('auth.googleSignIn')}</span>
+           </button>
+ 
+           <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+-            New pharmacies are automatically created during onboarding after you sign in with Google.
++            {t('auth.setup')}
+           </p>
+ 
+           <div className="pt-3 border-t border-slate-100 flex items-center gap-2 text-xs text-teal-800 bg-teal-50/60 border border-teal-100 rounded-xl px-3 py-2.5 font-medium">
+             <ShieldCheck className="w-4 h-4 shrink-0 text-teal-700" />
+-            <span>Google Sign-In only &bull; Verified ownership &amp; isolated Firestore tenancy.</span>
++            <span>{t('auth.privacy')}</span>
+           </div>
+         </div>
+       </main>
+ 
+       <footer className="py-4 text-center text-xs text-slate-400 border-t border-slate-200 bg-white">
+-        &copy; {new Date().getFullYear()} Medical Zen Pharmacy POS &bull; All rights reserved.
++        &copy; {new Date().getFullYear()} Medical Zen Pharmacy POS &bull; {t('auth.rights')}
+       </footer>
+     </div>
+   );
+diff --git a/src/pages/SalesPage.tsx b/src/pages/SalesPage.tsx
+index e311a6a..4349312 100644
+--- a/src/pages/SalesPage.tsx
++++ b/src/pages/SalesPage.tsx
+@@ -53,7 +53,7 @@ import {
+   ShieldCheck,
+   AlertTriangle,
+ } from 'lucide-react';
+-import { useNavigate } from 'react-router-dom';
++import { useNavigate, useSearchParams } from 'react-router-dom';
+ 
+ function getSalePaymentStatus(s: Sale): PaymentStatus {
+   if (s.status === 'cancelled') return 'cancelled';
+@@ -99,7 +99,11 @@ export const SalesPage: React.FC = () => {
+     onExportPdf?: () => void;
+   } | null>(null);
+ 
+-  const [activeTab, setActiveTab] = useState<'invoices' | 'customers' | 'returns'>('invoices');
++  const [params, setParams] = useSearchParams();
++  const tab = params.get('tab');
++  const activeTab = tab === 'customers' || tab === 'returns' ? tab : 'invoices';
++  const setActiveTab = (next: 'invoices' | 'customers' | 'returns') =>
++    setParams({ tab: next }, { replace: true });
+   const [searchInvoice, setSearchInvoice] = useState('');
+   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMode>('all');
+   const [statusFilter, setStatusFilter] = useState<'all' | PaymentStatus>('all');
+@@ -379,6 +383,20 @@ export const SalesPage: React.FC = () => {
+     setIsCustomerModalOpen(true);
+   };
+ 
++  React.useEffect(() => {
++    if (activeTab !== 'customers' || params.get('new') !== 'true') return;
++    openAddCustomerModal();
++    const next = new URLSearchParams(params);
++    next.delete('new');
++    setParams(next, { replace: true });
++  }, [activeTab, params, setParams]);
++
++  const customerAlert = React.useRef<HTMLDivElement>(null);
++  const reportCustomerError = (message: string) => {
++    setCustError(message);
++    requestAnimationFrame(() => customerAlert.current?.focus());
++  };
++
+   const openEditCustomerModal = (c: Customer) => {
+     setEditingCustomerId(c.customerId);
+     setCustName(c.name);
+@@ -401,10 +419,11 @@ export const SalesPage: React.FC = () => {
+ 
+   const handleSaveCustomer = async (e: React.FormEvent) => {
+     e.preventDefault();
++    if (isSavingCust) return;
+     setCustError(null);
+     const normalised = normaliseIndianPhone(custPhone);
+     if (custName.trim().length < 2 || !normalised) {
+-      setCustError('Enter a valid customer name and 10-digit Indian mobile number.');
++      reportCustomerError('Enter a valid customer name and 10-digit Indian mobile number.');
+       return;
+     }
+ 
+@@ -416,7 +435,7 @@ export const SalesPage: React.FC = () => {
+         try {
+           creditLimitPaise = parseRupeesToPaise(custCreditLimitRupees);
+         } catch {
+-          setCustError('Enter a valid credit limit amount.');
++          reportCustomerError('Enter a valid credit limit amount.');
+           return;
+         }
+       }
+@@ -428,11 +447,11 @@ export const SalesPage: React.FC = () => {
+         creditPeriodDays = null;
+       } else {
+         const parsedDays = Number(custCreditPeriodDays);
+-        if (!Number.isFinite(parsedDays) || parsedDays < 0 || parsedDays > 365) {
+-          setCustError('Credit period must be between 0 and 365 days.');
++        if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 365) {
++          reportCustomerError('Enter a whole number of days from 0 to 365.');
+           return;
+         }
+-        creditPeriodDays = Math.round(parsedDays);
++        creditPeriodDays = parsedDays;
+       }
+     }
+ 
+@@ -452,16 +471,18 @@ export const SalesPage: React.FC = () => {
+         status: canManageCreditOrArchive ? custStatus : 'active',
+       });
+       setIsCustomerModalOpen(false);
++      setCustSearch('');
++      setCustStatusFilter('all');
+       setSelectedCustomerId(res.customerId);
+       setCustomerNotice(
+         res.deduplicated
+-          ? `Matched existing customer for ${normalised} — linked and updated without creating a duplicate.`
++          ? `Matched existing customer for ${normalised} — no duplicate was created.`
+           : editingCustomerId
+             ? `Updated profile for ${custName.trim()}.`
+             : `Saved ${custName.trim()} to customer directory.`
+       );
+     } catch (err: any) {
+-      setCustError(err?.message || 'Failed to save customer');
++      reportCustomerError(err?.message || 'Failed to save customer');
+     } finally {
+       setIsSavingCust(false);
+     }
+@@ -2036,10 +2057,12 @@ export const SalesPage: React.FC = () => {
+ 
+       {/* Add / Edit Customer Modal */}
+       {isCustomerModalOpen && (
+-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
++        <div role="dialog" aria-modal="true" aria-labelledby="customer-dialog-title" onKeyDown={(e) => {
++          if (e.key === 'Escape' && !isSavingCust) setIsCustomerModalOpen(false);
++        }} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
+           <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl p-6 border border-slate-200 space-y-4 text-xs max-h-[92dvh] overflow-y-auto pb-safe sm:pb-6">
+             <div className="flex items-center justify-between">
+-              <h3 className="text-base font-bold text-slate-900">
++              <h3 id="customer-dialog-title" className="text-base font-bold text-slate-900">
+                 {editingCustomerId ? 'Edit Customer' : 'Add Customer'}
+               </h3>
+               <button
+@@ -2053,7 +2076,7 @@ export const SalesPage: React.FC = () => {
+             </div>
+ 
+             {custError && (
+-              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 font-medium">
++              <div ref={customerAlert} tabIndex={-1} role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 font-medium">
+                 {custError}
+               </div>
+             )}
+@@ -2064,7 +2087,7 @@ export const SalesPage: React.FC = () => {
+                   Full Name *
+                 </label>
+                 <input
+-                  id="sales-cust-name"
++                  id="sales-cust-name" autoFocus
+                   type="text"
+                   required
+                   value={custName}
+diff --git a/tests/owner-access.emulator.mjs b/tests/owner-access.emulator.mjs
+new file mode 100644
+index 0000000..47bf133
+--- /dev/null
++++ b/tests/owner-access.emulator.mjs
+@@ -0,0 +1,53 @@
++// Only run via the local demo emulators. Never use a live Firebase account.
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { createRequire } from 'node:module';
++import { initializeApp, deleteApp } from 'firebase/app';
++import { getAuth, connectAuthEmulator, signInWithCredential, signOut, GoogleAuthProvider } from 'firebase/auth';
++import { getFirestore, connectFirestoreEmulator, collection, getDocs, query, where, limit, terminate } from 'firebase/firestore';
++
++const projectId = 'demo-medicalzen';
++assert.equal(process.env.GCLOUD_PROJECT, projectId);
++assert.equal(process.env.FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
++assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, '127.0.0.1:9099');
++const dbId = JSON.parse(readFileSync(new URL('../firebase-applet-config.json', import.meta.url))).firestoreDatabaseId;
++assert.ok(dbId && dbId !== '(default)');
++const require = createRequire(import.meta.url);
++const admin = require('../functions/node_modules/firebase-admin');
++const { getFirestore: adminDb } = require('../functions/node_modules/firebase-admin/lib/firestore');
++const seed = admin.initializeApp({projectId});
++const backend = adminDb(seed, dbId);
++const app = initializeApp({projectId, apiKey:'local-demo-only', appId:'1:123:web:abc'});
++const auth = getAuth(app);
++connectAuthEmulator(auth, 'http://127.0.0.1:9099', {disableWarnings:true});
++const db = getFirestore(app, dbId);
++connectFirestoreEmulator(db, '127.0.0.1', 8080);
++const list = (id) => getDocs(query(collection(db, 'stockAdjustmentRequests'), where('pharmacyId','==',id), limit(250)));
++const deny = (id) => assert.rejects(list(id), e => e.code === 'permission-denied');
++try {
++  const ownerEmail = 'local-owner@example.test';
++  const credential = GoogleAuthProvider.credential(JSON.stringify({sub:ownerEmail, email:ownerEmail, email_verified:true}));
++  const {user} = await signInWithCredential(auth, credential);
++  const uid = user.uid;
++  assert.equal(user.emailVerified,true);
++  const batch = backend.batch();
++  for (const [pharmacyId, ownerUid, role] of [['mine',uid,'owner'],['other','second_owner',null],['legacy',uid,'cashier']]) {
++    batch.set(backend.doc('pharmacies/'+pharmacyId), {
++      pharmacyId, ownerUid, ownerEmail, subscriptionStatus:'active',
++      membershipExpiresAt:new Date(Date.now()+86400000),
++    });
++    if (role) batch.set(backend.doc('memberships/'+pharmacyId+'_'+uid),{pharmacyId, uid, role, status:'active'});
++    batch.set(backend.doc('stockAdjustmentRequests/'+pharmacyId+'_adjreq_local'),{pharmacyId,status:'pending'});
++  }
++  await batch.commit();
++  assert.equal((await list('mine')).size, 1);
++  await deny('other');
++  await deny('legacy');
++  await signOut(auth);
++  await deny('mine');
++  console.log('PASS owner list, cross-pharmacy denial, legacy role denial and signed-out denial');
++} finally {
++  await terminate(db);
++  await deleteApp(app);
++  await seed.delete();
++}
+----- END SOURCE DIFF -----

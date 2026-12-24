@@ -1,0 +1,10 @@
+{
+  "name": "Remix  Medical Zen",
+  "description": "Mobile-first PWA for independent pharmacies in India with POS billing, batch-wise inventory, expiry tracking, GST invoices, and barcode scanning.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

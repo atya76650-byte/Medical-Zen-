@@ -1,0 +1,19 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Only owners can download their private pharmacy exports
+    match /exports/{pharmacyId}/{allPaths=**} {
+      allow read: if request.auth != null &&
+        request.auth.token.email_verified == true &&
+        pharmacyId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        firestore.exists(/databases/ai-studio-remixmedicalzen-84436908-a45a-44e8-a184-0425820de0da/documents/memberships/$(pharmacyId + '_' + request.auth.uid)) &&
+        firestore.get(/databases/ai-studio-remixmedicalzen-84436908-a45a-44e8-a184-0425820de0da/documents/memberships/$(pharmacyId + '_' + request.auth.uid)).data.role == 'owner' &&
+        firestore.get(/databases/ai-studio-remixmedicalzen-84436908-a45a-44e8-a184-0425820de0da/documents/memberships/$(pharmacyId + '_' + request.auth.uid)).data.status == 'active';
+      allow write: if false; // Only Cloud Functions Admin SDK writes exports
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

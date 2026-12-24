@@ -1,0 +1,1288 @@
+{
+  "entities": {
+    "Pharmacy": {
+      "title": "Pharmacy",
+      "description": "Primary tenant record for an Indian retail pharmacy with tax, drug licence, and invoice sequence settings.",
+      "type": "object",
+      "properties": {
+        "pharmacyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "addressLine": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "pattern": "^[1-9][0-9]{5}$" },
+        "gstin": { "type": ["string", "null"] },
+        "drugLicenceNo": { "type": ["string", "null"] },
+        "phone": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string" },
+        "ownerEmail": { "type": ["string", "null"] },
+        "invoicePrefix": { "type": "string" },
+        "nextInvoiceSeq": { "type": "integer" },
+        "nextCreditNoteSeq": { "type": "integer" },
+        "nextDebitNoteSeq": { "type": "integer" },
+        "nextReceiptSeq": { "type": "integer" },
+        "nextSupplierPaymentSeq": { "type": "integer" },
+        "nextPurchaseOrderSeq": { "type": "integer" },
+        "nextGrnSeq": { "type": "integer" },
+        "nextTransferSeq": { "type": "integer" },
+        "nextExpenseSeq": { "type": "integer" },
+        "financialYearStartMonth": { "type": "integer" },
+        "roundOffBill": { "type": "boolean" },
+        "requireScheduleHDetails": { "type": "boolean" },
+        "subscriptionStatus": { "type": "string", "enum": ["pending_approval", "trial", "active", "suspended", "inactive", "expired"] },
+        "planId": { "type": "string", "enum": ["trial", "starter", "professional", "enterprise"] },
+        "paymentStatus": { "type": "string", "enum": ["trial", "pending", "paid", "complimentary", "overdue", "refunded"] },
+        "membershipStartAt": { "type": ["string", "null"], "format": "date-time" },
+        "membershipExpiresAt": { "type": ["string", "null"], "format": "date-time" },
+        "trialEndsAt": { "type": "string", "format": "date-time" },
+        "approvedByUid": { "type": ["string", "null"] },
+        "approvedAt": { "type": ["string", "null"], "format": "date-time" },
+        "suspendedReason": { "type": ["string", "null"] },
+        "adminNotes": { "type": "string" },
+        "retentionNote": { "type": "string" },
+        "invoiceBranding": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["pharmacyId", "name", "ownerUid", "invoicePrefix", "nextInvoiceSeq", "subscriptionStatus", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Store branch under a pharmacy tenant.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "addressLine": { "type": "string" },
+        "city": { "type": "string" },
+        "state": { "type": "string" },
+        "pincode": { "type": "string" },
+        "phone": { "type": "string" },
+        "drugLicenceNo": { "type": ["string", "null"] },
+        "gstin": { "type": ["string", "null"] },
+        "isDefault": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["branchId", "pharmacyId", "name", "code", "status", "createdAt", "updatedAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Role-based access membership linking a Firebase Auth UID to a pharmacy.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["owner"] },
+        "status": { "type": "string", "enum": ["active", "removed"] },
+        "allowedBranchIds": { "type": ["array", "null"] },
+        "defaultBranchId": { "type": ["string", "null"] },
+        "invitationId": { "type": ["string", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pharmacyId", "uid", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Legacy historical read-only staff email invitation record. New invitations are permanently disabled.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["pharmacist", "cashier"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedByUid": { "type": "string" },
+        "acceptedByUid": { "type": ["string", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pharmacyId", "email", "role", "status", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Pharmacy-scoped medicine SKU with MRP, GST rate, Schedule H flag, and threshold.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "catalogueId": { "type": "string" },
+        "productType": { "type": "string", "enum": ["medicine", "general"] },
+        "categoryId": { "type": ["string", "null"] },
+        "categoryName": { "type": ["string", "null"] },
+        "brand": { "type": ["string", "null"] },
+        "sku": { "type": ["string", "null"] },
+        "skuLower": { "type": ["string", "null"] },
+        "trackBatchExpiry": { "type": "boolean" },
+        "preferredSupplierName": { "type": ["string", "null"] },
+        "preferredSupplierId": { "type": ["string", "null"] },
+        "name": { "type": "string" },
+        "nameLower": { "type": "string" },
+        "genericName": { "type": "string" },
+        "genericNameLower": { "type": "string" },
+        "composition": { "type": "string" },
+        "strength": { "type": "string" },
+        "dosageForm": { "type": "string", "enum": ["tablet", "capsule", "syrup", "injection", "cream", "drops", "other"] },
+        "manufacturer": { "type": "string" },
+        "packSize": { "type": "string" },
+        "unitsPerPack": { "type": "integer" },
+        "baseUnit": { "type": "string" },
+        "packagingUnits": { "type": "array" },
+        "packConfigConfirmed": { "type": "boolean" },
+        "packConfirmedByUid": { "type": ["string", "null"] },
+        "packConfirmedAt": { "type": ["string", "null"], "format": "date-time" },
+        "sellingPricePaise": { "type": "integer" },
+        "mrpPaise": { "type": "integer" },
+        "gstPercent": { "type": "integer" },
+        "hsnCode": { "type": ["string", "null"] },
+        "taxCategory": { "type": "string", "enum": ["taxable", "exempt", "nil_rated", "non_gst"] },
+        "isScheduleH": { "type": "boolean" },
+        "barcodes": { "type": "array" },
+        "notes": { "type": ["string", "null"] },
+        "lowStockThreshold": { "type": "integer" },
+        "minStockUnits": { "type": "integer" },
+        "maxStockUnits": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "source": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "verifiedByUid": { "type": "string" },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["productId", "pharmacyId", "name", "strength", "dosageForm", "mrpPaise", "gstPercent", "status"]
+    },
+    "ProductBarcode": {
+      "title": "ProductBarcode",
+      "description": "Verified barcode-to-product mapping scoped to a pharmacy.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "productId": { "type": "string" },
+        "barcode": { "type": "string" },
+        "symbology": { "type": "string" },
+        "source": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "verifiedByUid": { "type": "string" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pharmacyId", "productId", "barcode", "verified"]
+    },
+    "Batch": {
+      "title": "Batch",
+      "description": "Inventory batch tracking expiry, stock on hand, and cost/selling price in paise.",
+      "type": "object",
+      "properties": {
+        "batchId": { "type": "string" },
+        "batchKey": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "productId": { "type": "string" },
+        "batchNumber": { "type": "string" },
+        "mfgDate": { "type": ["string", "null"] },
+        "expiryDate": { "type": "string" },
+        "isNonExpiring": { "type": "boolean" },
+        "quantityOnHand": { "type": "integer" },
+        "purchasePricePaise": { "type": "integer" },
+        "sellingPricePaise": { "type": "integer" },
+        "mrpPaise": { "type": "integer" },
+        "supplierName": { "type": "string" },
+        "supplierId": { "type": ["string", "null"] },
+        "purchaseId": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["active", "quarantined", "returned", "written_off"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["batchId", "pharmacyId", "productId", "batchNumber", "expiryDate", "quantityOnHand", "status"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Supplier purchase order (draft) or goods received purchase invoice (posted).",
+      "type": "object",
+      "properties": {
+        "purchaseId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "supplierId": { "type": ["string", "null"] },
+        "supplierName": { "type": "string" },
+        "supplierGstin": { "type": ["string", "null"] },
+        "poNumber": { "type": ["string", "null"] },
+        "grnNumber": { "type": ["string", "null"] },
+        "supplierInvoiceNo": { "type": "string" },
+        "purchaseDate": { "type": "string" },
+        "receivedDate": { "type": ["string", "null"] },
+        "dueDate": { "type": ["string", "null"] },
+        "paymentTermsDays": { "type": "integer" },
+        "supplyType": { "type": "string", "enum": ["intra_state", "inter_state"] },
+        "itcEligibility": { "type": "string", "enum": ["eligible", "ineligible", "blocked_17_5", "pending_gstr2b"] },
+        "taxMode": { "type": "string", "enum": ["exclusive", "inclusive"] },
+        "taxablePaise": { "type": "integer" },
+        "discountPaise": { "type": "integer" },
+        "invoiceDiscountPaise": { "type": "integer" },
+        "gstPaise": { "type": "integer" },
+        "cgstPaise": { "type": "integer" },
+        "sgstPaise": { "type": "integer" },
+        "igstPaise": { "type": "integer" },
+        "itcEligiblePaise": { "type": "integer" },
+        "notes": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["draft", "posted"] },
+        "idempotencyKey": { "type": "string" },
+        "totalPaise": { "type": "integer" },
+        "lines": { "type": "array" },
+        "postedAt": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["purchaseId", "pharmacyId", "supplierName", "status", "totalPaise", "lines"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Immutable GST POS sale record with share token and line snapshots.",
+      "type": "object",
+      "properties": {
+        "saleId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "customerId": { "type": ["string", "null"] },
+        "invoiceNumber": { "type": "string" },
+        "financialYear": { "type": "string" },
+        "customerName": { "type": ["string", "null"] },
+        "customerPhone": { "type": ["string", "null"] },
+        "customerGstin": { "type": ["string", "null"] },
+        "supplyType": { "type": "string", "enum": ["intra_state", "inter_state"] },
+        "placeOfSupplyState": { "type": ["string", "null"] },
+        "subtotalPaise": { "type": "integer" },
+        "discountPaise": { "type": "integer" },
+        "gstPaise": { "type": "integer" },
+        "roundOffPaise": { "type": "integer" },
+        "totalPaise": { "type": "integer" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi", "card", "credit", "split"] },
+        "paymentComponents": { "type": "array" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "credit", "cancelled"] },
+        "collectedPaise": { "type": "integer" },
+        "creditDuePaise": { "type": "integer" },
+        "creditPaidPaise": { "type": "integer" },
+        "creditRemainingPaise": { "type": "integer" },
+        "creditDueDate": { "type": ["string", "null"] },
+        "creditSettledAt": { "type": ["string", "null"] },
+        "creditOverriddenByUid": { "type": ["string", "null"] },
+        "amountPaidPaise": { "type": "integer" },
+        "changePaise": { "type": "integer" },
+        "status": { "type": "string", "enum": ["completed", "cancelled"] },
+        "shareToken": { "type": "string" },
+        "shareRevoked": { "type": "boolean" },
+        "shareExpiresAt": { "type": ["string", "null"] },
+        "lines": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["saleId", "pharmacyId", "invoiceNumber", "totalPaise", "paymentMode", "status", "lines"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Append-only stock movement ledger entry per batch mutation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "batchId": { "type": "string" },
+        "productId": { "type": "string" },
+        "type": { "type": "string" },
+        "quantityDelta": { "type": "integer" },
+        "previousQuantity": { "type": "integer" },
+        "balanceAfter": { "type": "integer" },
+        "referenceType": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "referenceDocument": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pharmacyId", "batchId", "productId", "type", "quantityDelta", "balanceAfter", "referenceId"]
+    },
+    "InventoryAdjustment": {
+      "title": "InventoryAdjustment",
+      "description": "Authorized, non-silent batch inventory adjustment record linked to an immutable stock movement.",
+      "type": "object",
+      "properties": {
+        "adjustmentId": { "type": "string" },
+        "requestId": { "type": ["string", "null"] },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "productId": { "type": "string" },
+        "productNameSnapshot": { "type": "string" },
+        "batchId": { "type": "string" },
+        "batchNumberSnapshot": { "type": "string" },
+        "previousQuantity": { "type": "integer" },
+        "adjustedQuantity": { "type": "integer" },
+        "quantityDelta": { "type": "integer" },
+        "reason": { "type": "string", "enum": ["damage", "physical_count_mismatch", "expired_stock", "recalled_stock", "theft_or_loss", "supplier_return", "inward_correction"] },
+        "referenceDocument": { "type": "string" },
+        "notes": { "type": ["string", "null"] },
+        "movementId": { "type": "string" },
+        "adjustedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adjustmentId", "pharmacyId", "productId", "batchId", "previousQuantity", "adjustedQuantity", "quantityDelta", "reason", "referenceDocument", "movementId", "adjustedByUid", "createdAt"]
+    },
+    "StockAdjustmentRequest": {
+      "title": "StockAdjustmentRequest",
+      "description": "Auto-ID pending/approved/rejected stock adjustment request queued for owner authorization.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "requestNumber": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "productId": { "type": "string" },
+        "productNameSnapshot": { "type": "string" },
+        "batchId": { "type": "string" },
+        "batchNumberSnapshot": { "type": "string" },
+        "expiryDateSnapshot": { "type": "string" },
+        "currentQuantitySnapshot": { "type": "integer" },
+        "requestedQuantity": { "type": "integer" },
+        "quantityDelta": { "type": "integer" },
+        "reason": { "type": "string", "enum": ["damage", "physical_count_mismatch", "expired_stock", "recalled_stock", "theft_or_loss", "supplier_return", "inward_correction"] },
+        "notes": { "type": ["string", "null"] },
+        "markBatchStatus": { "type": ["string", "null"], "enum": ["active", "quarantined", "written_off", "returned", null] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedByUid": { "type": "string" },
+        "requestedByEmail": { "type": ["string", "null"] },
+        "requestedByName": { "type": ["string", "null"] },
+        "reviewedByUid": { "type": ["string", "null"] },
+        "reviewedByEmail": { "type": ["string", "null"] },
+        "reviewedByName": { "type": ["string", "null"] },
+        "reviewedAt": { "type": ["string", "null"], "format": "date-time" },
+        "rejectionReason": { "type": ["string", "null"] },
+        "approvedAdjustmentId": { "type": ["string", "null"] },
+        "approvedMovementId": { "type": ["string", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "requestNumber", "idempotencyKey", "pharmacyId", "productId", "batchId", "currentQuantitySnapshot", "requestedQuantity", "quantityDelta", "reason", "status", "requestedByUid", "createdAt", "updatedAt"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Inter-branch stock transfer tracking dispatch, in-transit state, receipt, or cancellation with full audit trail.",
+      "type": "object",
+      "properties": {
+        "transferId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "transferNumber": { "type": "string" },
+        "sourceBranchId": { "type": "string" },
+        "sourceBranchName": { "type": "string" },
+        "destBranchId": { "type": "string" },
+        "destBranchName": { "type": "string" },
+        "status": { "type": "string", "enum": ["dispatched", "in_transit", "received", "cancelled"] },
+        "dispatchNotes": { "type": ["string", "null"] },
+        "receiveNotes": { "type": ["string", "null"] },
+        "cancelReason": { "type": ["string", "null"] },
+        "lines": { "type": "array" },
+        "dispatchedByUid": { "type": "string" },
+        "dispatchedAt": { "type": "string", "format": "date-time" },
+        "receivedByUid": { "type": ["string", "null"] },
+        "receivedAt": { "type": ["string", "null"], "format": "date-time" },
+        "cancelledByUid": { "type": ["string", "null"] },
+        "cancelledAt": { "type": ["string", "null"], "format": "date-time" },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["transferId", "pharmacyId", "transferNumber", "sourceBranchId", "destBranchId", "status", "lines", "dispatchedByUid", "dispatchedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Owner-readable compliance audit trail written exclusively by Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pharmacyId", "action", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Pharmacy customer ledger profile with credit balance tracking.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": ["string", "null"] },
+        "address": { "type": ["string", "null"] },
+        "gstin": { "type": ["string", "null"] },
+        "udhaarEnabled": { "type": "boolean" },
+        "creditPeriodDays": { "type": ["integer", "null"] },
+        "creditBalancePaise": { "type": "integer" },
+        "creditLimitPaise": { "type": ["integer", "null"] },
+        "totalSpentPaise": { "type": "integer" },
+        "totalCreditSalesPaise": { "type": "integer" },
+        "totalRepaymentsPaise": { "type": "integer" },
+        "totalInvoicesCount": { "type": "integer" },
+        "lastPurchaseAt": { "type": ["string", "null"] },
+        "lastPaymentAt": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "pharmacyId", "name", "phone", "creditBalancePaise", "status"]
+    },
+    "CustomerLedgerEntry": {
+      "title": "CustomerLedgerEntry",
+      "description": "Append-only Udhar credit ledger entry recording credit sales, payments, return adjustments, cancellations, and owner adjustments.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "customerId": { "type": "string" },
+        "entryType": { "type": "string", "enum": ["sale_credit", "payment", "return_credit_adjustment", "sale_cancel_reversal", "credit_adjustment", "repayment_reversal"] },
+        "amountDeltaPaise": { "type": "integer" },
+        "previousBalancePaise": { "type": "integer" },
+        "balanceAfterPaise": { "type": "integer" },
+        "referenceType": { "type": "string", "enum": ["sale", "customer_payment", "sales_return", "sale_cancel", "manual_adjustment"] },
+        "referenceId": { "type": "string" },
+        "referenceNumber": { "type": ["string", "null"] },
+        "paymentMode": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "allocations": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["entryId", "pharmacyId", "customerId", "entryType", "amountDeltaPaise", "balanceAfterPaise", "referenceId", "createdAt"]
+    },
+    "HeldBill": {
+      "title": "HeldBill",
+      "description": "Server-persisted parked POS bill for reopening across counter sessions.",
+      "type": "object",
+      "properties": {
+        "heldBillId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "label": { "type": "string" },
+        "customerId": { "type": ["string", "null"] },
+        "customerName": { "type": ["string", "null"] },
+        "customerPhone": { "type": ["string", "null"] },
+        "discountPaise": { "type": "integer" },
+        "notes": { "type": ["string", "null"] },
+        "lines": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["heldBillId", "pharmacyId", "label", "lines", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Wholesale supplier master profile with GSTIN, drug licence, payment terms, and payable balance tracking.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "supplierCode": { "type": ["string", "null"] },
+        "name": { "type": "string" },
+        "canonicalNameKey": { "type": "string" },
+        "contactPerson": { "type": ["string", "null"] },
+        "phone": { "type": ["string", "null"] },
+        "email": { "type": ["string", "null"] },
+        "address": { "type": ["string", "null"] },
+        "gstin": { "type": ["string", "null"] },
+        "drugLicenceNo": { "type": ["string", "null"] },
+        "paymentTermsDays": { "type": "integer" },
+        "leadTimeDays": { "type": "integer" },
+        "openingBalancePaise": { "type": "integer" },
+        "payableBalancePaise": { "type": "integer" },
+        "totalPurchasedPaise": { "type": "integer" },
+        "totalReturnedPaise": { "type": "integer" },
+        "totalPaidPaise": { "type": "integer" },
+        "lastPurchaseAt": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["supplierId", "pharmacyId", "name", "payableBalancePaise", "status"]
+    },
+    "SupplierLedgerEntry": {
+      "title": "SupplierLedgerEntry",
+      "description": "Append-only supplier accounts payable ledger recording opening balances, purchase invoices, payments, returns, and debit notes.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "supplierId": { "type": "string" },
+        "entryType": { "type": "string", "enum": ["opening_balance", "purchase_invoice", "payment", "purchase_return", "debit_note", "adjustment"] },
+        "amountDeltaPaise": { "type": "integer" },
+        "balanceAfterPaise": { "type": "integer" },
+        "referenceType": { "type": "string", "enum": ["supplier_opening", "purchase", "supplier_payment", "purchase_return"] },
+        "referenceId": { "type": "string" },
+        "referenceNumber": { "type": ["string", "null"] },
+        "invoiceNumber": { "type": ["string", "null"] },
+        "dueDate": { "type": ["string", "null"] },
+        "paymentMode": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["entryId", "pharmacyId", "supplierId", "entryType", "amountDeltaPaise", "balanceAfterPaise", "referenceId", "createdAt"]
+    },
+    "CustomerPayment": {
+      "title": "CustomerPayment",
+      "description": "Recorded customer credit settlement receipt.",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "customerId": { "type": "string" },
+        "customerNameSnapshot": { "type": "string" },
+        "saleId": { "type": ["string", "null"] },
+        "receiptNumber": { "type": ["string", "null"] },
+        "amountPaise": { "type": "integer" },
+        "previousBalancePaise": { "type": "integer" },
+        "balanceAfterPaise": { "type": "integer" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi", "card", "bank_transfer"] },
+        "referenceNo": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "allocationStrategy": { "type": "string", "enum": ["oldest_first", "selected_invoices", "unallocated"] },
+        "allocations": { "type": "array" },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["paymentId", "pharmacyId", "customerId", "amountPaise", "paymentMode", "idempotencyKey"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Recorded supplier payable settlement voucher.",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "supplierId": { "type": "string" },
+        "supplierNameSnapshot": { "type": "string" },
+        "purchaseId": { "type": ["string", "null"] },
+        "voucherNumber": { "type": ["string", "null"] },
+        "paymentDate": { "type": ["string", "null"] },
+        "amountPaise": { "type": "integer" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi", "card", "bank_transfer"] },
+        "referenceNo": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["paymentId", "pharmacyId", "supplierId", "amountPaise", "paymentMode", "idempotencyKey"]
+    },
+    "ReturnRecord": {
+      "title": "ReturnRecord",
+      "description": "Sales credit note or supplier purchase return / debit note ledger record linked to batch stock adjustments.",
+      "type": "object",
+      "properties": {
+        "returnId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "type": { "type": "string", "enum": ["sales_return", "purchase_return"] },
+        "referenceId": { "type": "string" },
+        "referenceNumber": { "type": ["string", "null"] },
+        "creditNoteNumber": { "type": ["string", "null"] },
+        "debitNoteNumber": { "type": ["string", "null"] },
+        "customerId": { "type": ["string", "null"] },
+        "supplierId": { "type": ["string", "null"] },
+        "partyName": { "type": ["string", "null"] },
+        "reason": { "type": "string" },
+        "totalPaise": { "type": "integer" },
+        "taxAdjustedPaise": { "type": "integer" },
+        "itcReversalPaise": { "type": "integer" },
+        "discountAdjustedPaise": { "type": "integer" },
+        "refundMode": { "type": "string", "enum": ["cash", "upi", "card", "credit_adjustment"] },
+        "inspectionStatus": { "type": "string", "enum": ["pending", "inspected"] },
+        "inspectedAt": { "type": ["string", "null"] },
+        "inspectedByUid": { "type": ["string", "null"] },
+        "inspectionNotes": { "type": ["string", "null"] },
+        "lines": { "type": "array" },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["returnId", "pharmacyId", "type", "referenceId", "reason", "totalPaise", "lines", "idempotencyKey"]
+    },
+    "ShareToken": {
+      "title": "ShareToken",
+      "description": "Server-only opaque invoice sharing token mapping with expiration.",
+      "type": "object",
+      "properties": {
+        "saleId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "expiresAt": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["saleId", "pharmacyId", "createdAt"]
+    },
+    "PharmacySettings": {
+      "title": "PharmacySettings",
+      "description": "Operational and compliance configuration keyed by pharmacyId.",
+      "type": "object",
+      "properties": {
+        "pharmacyId": { "type": "string" },
+        "invoicePrefix": { "type": "string" },
+        "roundOffBill": { "type": "boolean" },
+        "requireScheduleHDetails": { "type": "boolean" },
+        "lowStockDefaultThreshold": { "type": "integer" },
+        "expiryAlertDays": { "type": "integer" },
+        "enableBranches": { "type": "boolean" },
+        "defaultBranchId": { "type": ["string", "null"] },
+        "retentionNote": { "type": "string" },
+        "invoiceBranding": { "type": "object" },
+        "taxClassificationRules": { "type": "array" },
+        "generalItemCategories": { "type": "array" },
+        "defaultSupplyState": { "type": ["string", "null"] },
+        "udhaarEnabled": { "type": "boolean" },
+        "defaultCreditLimitPaise": { "type": ["integer", "null"] },
+        "defaultCreditPeriodDays": { "type": ["integer", "null"] },
+        "creditSaleAllowedRoles": { "type": "array", "items": { "type": "string", "enum": ["owner", "pharmacist", "cashier"] } },
+        "creditRepaymentAllowedRoles": { "type": "array", "items": { "type": "string", "enum": ["owner", "pharmacist", "cashier"] } },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string" }
+      },
+      "required": ["pharmacyId", "invoicePrefix", "roundOffBill", "requireScheduleHDetails"]
+    },
+    "OperatingExpense": {
+      "title": "OperatingExpense",
+      "description": "Persisted pharmacy operating overhead voucher (rent, salaries, utilities, logistics) for cash book and P&L calculations.",
+      "type": "object",
+      "properties": {
+        "expenseId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "expenseDate": { "type": "string" },
+        "category": { "type": "string", "enum": ["rent", "salaries", "utilities", "logistics", "maintenance", "software", "marketing", "misc"] },
+        "description": { "type": "string" },
+        "vendorName": { "type": ["string", "null"] },
+        "amountPaise": { "type": "integer" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi", "card", "bank_transfer"] },
+        "referenceNo": { "type": ["string", "null"] },
+        "voucherNumber": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["active", "voided"] },
+        "voidReason": { "type": ["string", "null"] },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["expenseId", "pharmacyId", "expenseDate", "category", "description", "amountPaise", "paymentMode", "status", "createdAt"]
+    },
+    "MedicineCatalogItem": {
+      "title": "MedicineCatalogItem",
+      "description": "Master reference medicine database entry used for 1D/2D barcode lookup, fuzzy brand matching, and CSV bulk import.",
+      "type": "object",
+      "properties": {
+        "barcode": {
+          "type": "string",
+          "description": "Primary EAN-13, UPC, Code-128, or GTIN barcode.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "linkedBarcodes": {
+          "type": "array",
+          "description": "Additional barcodes linked automatically via OCR + fuzzy catalog matching (bounded to 15)."
+        },
+        "brandName": {
+          "type": "string",
+          "description": "Medicine brand name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "brandNameLower": {
+          "type": "string",
+          "description": "Lowercased brand name for case-insensitive matching.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "genericSalt": {
+          "type": "string",
+          "description": "Generic salt composition.",
+          "maxLength": 240
+        },
+        "strength": {
+          "type": "string",
+          "description": "Dosage strength (e.g. 650 mg).",
+          "maxLength": 80
+        },
+        "dosageForm": {
+          "type": "string",
+          "description": "Dosage form.",
+          "enum": ["tablet", "capsule", "syrup", "injection", "cream", "drops", "other"]
+        },
+        "manufacturer": {
+          "type": "string",
+          "description": "Pharmaceutical manufacturer.",
+          "maxLength": 160
+        },
+        "packSize": {
+          "type": "string",
+          "description": "Pack description (e.g. Strip of 15 tablets).",
+          "maxLength": 80
+        },
+        "mrp": {
+          "type": "number",
+          "description": "Maximum Retail Price in INR."
+        },
+        "category": {
+          "type": "string",
+          "description": "Therapeutic category.",
+          "maxLength": 100
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin of record (seed, csv_import, ocr_linked, manual).",
+          "maxLength": 40
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of authenticated user who created the entry.",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "barcode",
+        "brandName",
+        "brandNameLower",
+        "genericSalt",
+        "strength",
+        "dosageForm",
+        "manufacturer",
+        "packSize",
+        "mrp",
+        "category",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMedicine": {
+      "title": "UserMedicine",
+      "description": "User's saved medicine cabinet and stock/dosage entry confirmed after scan or manual review.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pharmacyId": {
+          "type": "string",
+          "description": "Optional pharmacy tenant identifier.",
+          "maxLength": 128
+        },
+        "medicineName": {
+          "type": "string",
+          "description": "Confirmed brand/medicine name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "genericSalt": {
+          "type": "string",
+          "description": "Generic salt composition.",
+          "maxLength": 240
+        },
+        "strength": {
+          "type": "string",
+          "description": "Strength (e.g. 650 mg).",
+          "maxLength": 80
+        },
+        "dosageForm": {
+          "type": "string",
+          "description": "Dosage form.",
+          "enum": ["tablet", "capsule", "syrup", "injection", "cream", "drops", "other"]
+        },
+        "manufacturer": {
+          "type": "string",
+          "description": "Manufacturer name.",
+          "maxLength": 160
+        },
+        "barcode": {
+          "type": "string",
+          "description": "Scanned or manual barcode.",
+          "maxLength": 64
+        },
+        "batchNumber": {
+          "type": "string",
+          "description": "Batch/Lot number.",
+          "maxLength": 64
+        },
+        "expiryDate": {
+          "type": "string",
+          "description": "Expiry date in YYYY-MM-DD format.",
+          "maxLength": 20,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Units saved in cabinet/inventory."
+        },
+        "dosageInstructions": {
+          "type": "string",
+          "description": "Dosage or usage instructions.",
+          "maxLength": 400
+        },
+        "mrp": {
+          "type": "number",
+          "description": "MRP in INR."
+        },
+        "matchSource": {
+          "type": "string",
+          "description": "Badge indicating how the medicine was identified.",
+          "maxLength": 80
+        },
+        "catalogId": {
+          "type": "string",
+          "description": "Linked medicine_catalog document ID if matched.",
+          "maxLength": 128
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "medicineName",
+        "genericSalt",
+        "strength",
+        "dosageForm",
+        "manufacturer",
+        "barcode",
+        "batchNumber",
+        "expiryDate",
+        "quantity",
+        "dosageInstructions",
+        "addedAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted admin marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered/signed-in user directory profile automatically created and updated when a verified user arrives.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "emailVerified": { "type": "boolean" },
+        "displayName": { "type": ["string", "null"], "maxLength": 120 },
+        "photoURL": { "type": ["string", "null"], "maxLength": 500 },
+        "providerIds": { "type": "array", "items": { "type": "string" } },
+        "activePharmacyId": { "type": ["string", "null"], "maxLength": 128 },
+        "activeRole": { "type": ["string", "null"], "enum": ["owner", null] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "emailVerified", "providerIds", "createdAt", "updatedAt", "lastLoginAt"]
+    },
+    "DiagnosticRecord": {
+      "title": "DiagnosticRecord",
+      "description": "Server-only Admin SDK round-trip verification record written and cleaned up by Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string" },
+        "projectId": { "type": "string" },
+        "databaseId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "nonce": { "type": "string" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "projectId", "databaseId", "actorUid", "nonce", "verifiedAt"]
+    },
+    "IdempotencyKeyRecord": {
+      "title": "IdempotencyKeyRecord",
+      "description": "Server-only transaction deduplication record preventing duplicate purchases, cancellations, payments, returns, or batch transitions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["purchase_post", "sale_cancel", "batch_status", "customer_payment", "customer_adjustment", "supplier_payment", "return_create", "return_inspect", "inventory_adjustment", "stock_transfer_dispatch", "stock_transfer_receive", "stock_transfer_cancel", "reorder_approve", "operating_expense"] },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pharmacyId", "kind", "idempotencyKey", "createdAt"]
+    },
+    "PharmacyCatalogueLink": {
+      "title": "PharmacyCatalogueLink",
+      "description": "Server-only lock/mapping document preventing duplicate pharmacy product creation from a single master catalogue entry.",
+      "type": "object",
+      "properties": {
+        "pharmacyId": { "type": "string" },
+        "catalogueId": { "type": "string" },
+        "productId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pharmacyId", "catalogueId", "productId", "createdAt", "updatedAt"]
+    },
+    "AuthoritativeCatalogueEntry": {
+      "title": "AuthoritativeCatalogueEntry",
+      "description": "Server-managed global medicine reference entry in medicineCatalogue (never mixed with pharmacy stock/inventory).",
+      "type": "object",
+      "properties": {
+        "catalogueId": { "type": "string" },
+        "name": { "type": "string" },
+        "nameLower": { "type": "string" },
+        "brandStem": { "type": "string" },
+        "genericName": { "type": "string" },
+        "genericNameLower": { "type": "string" },
+        "strength": { "type": "string" },
+        "dosageForm": { "type": "string", "enum": ["tablet", "capsule", "syrup", "injection", "cream", "drops", "other"] },
+        "manufacturer": { "type": "string" },
+        "packSize": { "type": "string" },
+        "unitsPerPack": { "type": "integer" },
+        "mrpPaise": { "type": "integer" },
+        "barcodes": { "type": "array", "items": { "type": "string" } },
+        "searchPrefixes": { "type": "array", "items": { "type": "string" } },
+        "isDiscontinued": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "source": { "type": "string" },
+        "sourceLicence": { "type": "string" },
+        "importBatchId": { "type": "string" },
+        "importedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["catalogueId", "name", "nameLower", "strength", "dosageForm", "unitsPerPack", "verified", "source"]
+    },
+    "MembershipHistoryEntry": {
+      "title": "MembershipHistoryEntry",
+      "description": "Append-only SaaS subscription activation, suspension, renewal, plan assignment, and expiry history for a pharmacy.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "action": { "type": "string" },
+        "previousStatus": { "type": "string" },
+        "newStatus": { "type": "string" },
+        "previousPlanId": { "type": "string" },
+        "newPlanId": { "type": "string" },
+        "paymentStatus": { "type": "string" },
+        "paymentAmountPaise": { "type": ["integer", "null"] },
+        "paymentReference": { "type": ["string", "null"] },
+        "membershipStartAt": { "type": ["string", "null"], "format": "date-time" },
+        "membershipExpiresAt": { "type": ["string", "null"], "format": "date-time" },
+        "reason": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "pharmacyId", "action", "previousStatus", "newStatus", "actorUid", "createdAt"]
+    },
+    "PlatformAuditLog": {
+      "title": "PlatformAuditLog",
+      "description": "Immutable platform-wide administrative audit log written strictly by trusted backend Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "pharmacyName": { "type": "string" },
+        "action": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "before": { "type": "object" },
+        "after": { "type": "object" },
+        "reason": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "pharmacyId", "action", "actorUid", "createdAt"]
+    },
+    "GeneralItem": {
+      "title": "GeneralItem",
+      "description": "Independent non-medicine retail SKU stored in generalItems with single-document creation, optional batch/expiry, and protected owner pricing.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "nameLower": { "type": "string" },
+        "brand": { "type": ["string", "null"] },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "sku": { "type": ["string", "null"] },
+        "skuLower": { "type": ["string", "null"] },
+        "barcode": { "type": ["string", "null"] },
+        "unit": { "type": "string" },
+        "packSize": { "type": "string" },
+        "purchaseCostPaise": { "type": "integer" },
+        "sellingPricePaise": { "type": ["integer", "null"] },
+        "mrpPaise": { "type": ["integer", "null"] },
+        "pricingStatus": { "type": "string", "enum": ["configured", "pending_price"] },
+        "currentStockQty": { "type": "integer" },
+        "reorderLevel": { "type": "integer" },
+        "hsnCode": { "type": ["string", "null"] },
+        "taxCategory": { "type": "string", "enum": ["taxable", "exempt", "nil_rated", "non_gst"] },
+        "gstPercent": { "type": "integer" },
+        "trackBatchExpiry": { "type": "boolean" },
+        "batchNumber": { "type": ["string", "null"] },
+        "expiryDate": { "type": ["string", "null"] },
+        "supplierName": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "idempotencyKey", "pharmacyId", "name", "categoryId", "unit", "purchaseCostPaise", "pricingStatus", "currentStockQty", "taxCategory", "gstPercent", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "GeneralItemMovement": {
+      "title": "GeneralItemMovement",
+      "description": "Append-only stock movement record for general retail items.",
+      "type": "object",
+      "properties": {
+        "movementId": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "itemId": { "type": "string" },
+        "itemNameSnapshot": { "type": "string" },
+        "type": { "type": "string", "enum": ["opening", "restock", "adjustment", "sale_out", "sales_return_in"] },
+        "quantityDelta": { "type": "integer" },
+        "balanceAfter": { "type": "integer" },
+        "referenceId": { "type": ["string", "null"] },
+        "reason": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["movementId", "pharmacyId", "itemId", "type", "quantityDelta", "balanceAfter", "createdByUid", "createdAt"]
+    },
+    "GeneralItemReturn": {
+      "title": "GeneralItemReturn",
+      "description": "Append-only customer return record for general retail items restoring stock atomically without mutating historical invoices.",
+      "type": "object",
+      "properties": {
+        "returnId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "pharmacyId": { "type": "string" },
+        "branchId": { "type": ["string", "null"] },
+        "saleId": { "type": ["string", "null"] },
+        "reason": { "type": "string" },
+        "refundMode": { "type": "string", "enum": ["cash", "upi", "card", "credit_adjustment"] },
+        "totalPaise": { "type": "integer" },
+        "lines": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["returnId", "idempotencyKey", "pharmacyId", "reason", "refundMode", "totalPaise", "lines", "createdByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/pharmacies/{pharmacyId}": {
+      "schema": { "$ref": "#/entities/Pharmacy" },
+      "description": "Pharmacy tenant configuration, tax details, and invoice counter."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Optional multi-branch locations belonging to a pharmacy."
+    },
+    "/memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "Pharmacy owner memberships keyed by {pharmacyId}_{uid}; legacy staff memberships are preserved read-only."
+    },
+    "/invitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Legacy historical read-only staff invitations (client/server writes disabled)."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Pharmacy medicine SKUs and pricing/tax rules."
+    },
+    "/productBarcodes/{barcodeDocId}": {
+      "schema": { "$ref": "#/entities/ProductBarcode" },
+      "description": "Verified barcode mappings keyed by {pharmacyId}_{barcode}."
+    },
+    "/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/Batch" },
+      "description": "Batch-level inventory with expiry dates and stock balances."
+    },
+    "/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Supplier purchase vouchers (draft and posted)."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Completed and cancelled POS tax invoices."
+    },
+    "/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable stock ledger movements per batch."
+    },
+    "/inventoryAdjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/InventoryAdjustment" },
+      "description": "Authorized stock adjustment and stocktake records."
+    },
+    "/stockAdjustmentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/StockAdjustmentRequest" },
+      "description": "Auto-ID pending and reviewed stock adjustment authorization requests."
+    },
+    "/stockTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransfer" },
+      "description": "Inter-branch stock transfer dispatch and receipt records."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Owner-readable compliance audit trail."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer profiles and credit balance ledger."
+    },
+    "/customerLedger/{entryId}": {
+      "schema": { "$ref": "#/entities/CustomerLedgerEntry" },
+      "description": "Append-only Udhar customer credit ledger entries."
+    },
+    "/heldBills/{billId}": {
+      "schema": { "$ref": "#/entities/HeldBill" },
+      "description": "Parked POS bills for counter reopening."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Wholesale supplier profiles and payable balance ledger."
+    },
+    "/supplierLedger/{entryId}": {
+      "schema": { "$ref": "#/entities/SupplierLedgerEntry" },
+      "description": "Append-only supplier accounts payable ledger entries."
+    },
+    "/customerPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CustomerPayment" },
+      "description": "Customer credit settlement receipts."
+    },
+    "/supplierPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SupplierPayment" },
+      "description": "Supplier payable settlement vouchers."
+    },
+    "/returns/{returnId}": {
+      "schema": { "$ref": "#/entities/ReturnRecord" },
+      "description": "Customer sales returns and supplier purchase returns."
+    },
+    "/shareTokens/{token}": {
+      "schema": { "$ref": "#/entities/ShareToken" },
+      "description": "Server-only opaque invoice sharing tokens."
+    },
+    "/settings/{pharmacyId}": {
+      "schema": { "$ref": "#/entities/PharmacySettings" },
+      "description": "Pharmacy operational settings keyed by pharmacyId."
+    },
+    "/operatingExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/OperatingExpense" },
+      "description": "Operating expense vouchers for cash book and P&L reporting (server-written)."
+    },
+    "/medicineCatalogue/{catalogueId}": {
+      "schema": { "$ref": "#/entities/AuthoritativeCatalogueEntry" },
+      "description": "Authoritative global medicine catalogue managed via Cloud Functions & Admin scripts (client read/write denied)."
+    },
+    "/medicine_catalog/{catalogId}": {
+      "schema": { "$ref": "#/entities/MedicineCatalogItem" },
+      "description": "DEPRECATED legacy client-writable catalog collection; locked down (read/write denied) after migration to medicineCatalogue."
+    },
+    "/user_medicines/{medicineId}": {
+      "schema": { "$ref": "#/entities/UserMedicine" },
+      "description": "User's personal medicine reminders/cabinet isolated per authenticated user."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role marker documents."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User arrival directory auto-created and updated when verified users sign in."
+    },
+    "/idempotencyKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/IdempotencyKeyRecord" },
+      "description": "Server-only transaction idempotency keys (client read/write denied)."
+    },
+    "/pharmacyCatalogueLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/PharmacyCatalogueLink" },
+      "description": "Server-only pharmacy-to-catalogue uniqueness links (client read/write denied)."
+    },
+    "/_diagnostics/{docId}": {
+      "schema": { "$ref": "#/entities/DiagnosticRecord" },
+      "description": "Server-only Cloud Functions Admin SDK verification records (client read/write denied)."
+    },
+    "/pharmacies/{pharmacyId}/membershipHistory/{eventId}": {
+      "schema": { "$ref": "#/entities/MembershipHistoryEntry" },
+      "description": "Append-only SaaS subscription and payment event history readable by pharmacy Owner and Platform Admin."
+    },
+    "/platformAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PlatformAuditLog" },
+      "description": "Immutable platform-wide Super Admin audit trail (Platform Admin read-only, server-written)."
+    },
+    "/generalItems/{itemId}": {
+      "schema": { "$ref": "#/entities/GeneralItem" },
+      "description": "Independent pharmacy-scoped General Retail Items with single-document creation and role-aware protected pricing."
+    },
+    "/generalItemMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/GeneralItemMovement" },
+      "description": "Append-only stock movement ledger for General Retail Items (restock, adjustment, sale_out, sales_return_in)."
+    },
+    "/generalItemReturns/{returnId}": {
+      "schema": { "$ref": "#/entities/GeneralItemReturn" },
+      "description": "Append-only idempotent customer returns for General Retail Items."
+    }
+  }
+}

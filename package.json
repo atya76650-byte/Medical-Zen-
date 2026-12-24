@@ -1,0 +1,46 @@
+{
+  "name": "react-example",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx server.ts",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
+    "preview": "vite preview",
+    "start": "node server.js",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit",
+    "test:unit": "node --import tsx --test src/domain/cancelSalePlan.test.ts src/domain/cataloguePricing.test.ts src/domain/passwordPolicy.test.ts src/domain/scanAuditFallback.test.ts src/components/common/AccessibleDialog.test.ts src/domain/udhaarBalance.test.ts src/domain/rules.test.ts src/domain/taxRules.test.ts src/domain/reportsEngine.test.ts src/domain/gs1Parser.test.ts src/domain/medicineMatcher.test.ts src/domain/supplierReports.test.ts src/domain/inventoryErp.test.ts src/domain/inventoryIntelligence.test.ts src/domain/dashboardSummary.test.ts src/domain/alertsEngine.test.ts src/domain/posHelpers.test.ts src/domain/callableErrors.test.ts src/domain/canonicalOwner.test.ts src/domain/customerPaymentPlan.test.ts src/domain/customerUpsert.test.ts src/domain/generalItems.test.ts src/domain/navigation.test.ts src/domain/postSaleComputation.test.ts src/domain/returnPlan.test.ts src/domain/stockAdjustmentPlan.test.ts src/domain/roleMigrationAudit.test.ts src/domain/scanPayloadParser.test.ts src/domain/subscription.test.ts src/domain/userProfile.test.ts src/domain/verificationService.test.ts src/i18n/i18n.test.ts src/lib/escpos.test.ts src/lib/printerService.test.ts server/medicineIndex.test.ts server/aiControls.test.ts server/auth.test.ts server/securityRegression.test.ts src/lib/firebaseConfig.test.ts src/lib/demoMode.test.ts src/services/repositories/firestoreUtils.test.ts scripts/migrate-catalogue.test.ts functions/src/firebaseAdmin.test.ts functions/src/inventoryTransactions.test.ts functions/src/operations.test.ts functions/src/inventoryErp.test.ts functions/src/pharmacyRegistration.test.ts functions/src/platformAdmin.test.ts",
+    "test:emulator": "node scripts/run-emulator-tests.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "firebase": "^13.4.0",
+    "html5-qrcode": "^2.3.8",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "react-router-dom": "^7.18.4",
+    "vite": "^8.3.0",
+    "vite-plugin-pwa": "^2.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.28.0",
+    "eslint": "^10.17.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,3569 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable helper primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isActiveOwnerMembershipData(m) {
+      return m.status == 'active' && m.role == 'owner';
+    }
+
+    function isActiveOwnerOrPharmacistMembershipData(m) {
+      return isActiveOwnerMembershipData(m);
+    }
+
+    function isBranchAllowedForMembershipData(m, branchId) {
+      return isActiveOwnerMembershipData(m);
+    }
+
+    function isActiveBranchMemberData(m, branchId) {
+      return isActiveOwnerMembershipData(m);
+    }
+
+    function isVerifiedPharmacyOwnerDocMatch(pharmacyId) {
+      return exists(/databases/$(database)/documents/pharmacies/$(pharmacyId))
+        && ('ownerUid' in get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data)
+        && get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.ownerUid == request.auth.uid
+        && (
+          !('ownerEmail' in get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data)
+          || get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.ownerEmail == null
+          || get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.ownerEmail == ''
+          || (
+            ('email' in request.auth.token)
+            && request.auth.token.email is string
+            && get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.ownerEmail.lower() == request.auth.token.email.lower()
+          )
+        );
+    }
+
+    function isOwner(pharmacyId) {
+      return isSignedIn()
+        && pharmacyId is string
+        && pharmacyId.size() >= 1
+        && pharmacyId.size() <= 128
+        && exists(/databases/$(database)/documents/memberships/$(pharmacyId + '_' + request.auth.uid))
+        && isActiveOwnerMembershipData(get(/databases/$(database)/documents/memberships/$(pharmacyId + '_' + request.auth.uid)).data)
+        && isVerifiedPharmacyOwnerDocMatch(pharmacyId);
+    }
+
+    function isMember(pharmacyId) {
+      return isOwner(pharmacyId);
+    }
+
+    function isOwnerOrPharmacist(pharmacyId) {
+      return isOwner(pharmacyId);
+    }
+
+    function getMembership(pharmacyId) {
+      return get(/databases/$(database)/documents/memberships/$(pharmacyId + '_' + request.auth.uid)).data;
+    }
+
+    function getDocBranchId(data) {
+      return ('branchId' in data) ? data.branchId : null;
+    }
+
+    function isMemberAuthorizedForBranch(pharmacyId, branchId) {
+      return isOwner(pharmacyId);
+    }
+
+    function canCreateBarcodeForMedicineData(m, productData, pharmacyId) {
+      return isActiveOwnerMembershipData(m)
+        && productData.pharmacyId == pharmacyId;
+    }
+
+    function canCreateBatchForMedicineData(m, productData, pharmacyId) {
+      return isActiveOwnerMembershipData(m)
+        && productData.pharmacyId == pharmacyId;
+    }
+
+    function isActiveBranchDocData(brData, pharmacyId) {
+      return brData.pharmacyId == pharmacyId && brData.status == 'active';
+    }
+
+    function isValidActiveBranchForPharmacy(pharmacyId, branchId) {
+      return branchId != null
+        && isValidId(branchId)
+        && exists(/databases/$(database)/documents/branches/$(branchId))
+        && isActiveBranchDocData(get(/databases/$(database)/documents/branches/$(branchId)).data, pharmacyId);
+    }
+
+    // Derives branch requirement strictly from trusted settings/{pharmacyId} — never client flags.
+    // When branch management is disabled (or settings doc absent), branchId == null is allowed.
+    // When branch management is enabled, a real active branch in the same pharmacy is required.
+    function isBranchValidForPharmacySettings(pharmacyId, branchId) {
+      return (
+        (!exists(/databases/$(database)/documents/settings/$(pharmacyId))
+          || get(/databases/$(database)/documents/settings/$(pharmacyId)).data.get('enableBranches', false) != true)
+        && (branchId == null || isValidActiveBranchForPharmacy(pharmacyId, branchId))
+      ) || isValidActiveBranchForPharmacy(pharmacyId, branchId);
+    }
+
+    function isBatchMovementConsistentData(batchData, movementData) {
+      return batchData.pharmacyId == movementData.pharmacyId
+        && batchData.productId == movementData.productId
+        && getDocBranchId(batchData) == getDocBranchId(movementData);
+    }
+
+    function isExistingPharmacyOwnerDoc(ph) {
+      return (('ownerUid' in ph) && ph.ownerUid == request.auth.uid)
+        || (
+          (!('ownerUid' in ph) || ph.ownerUid == null || ph.ownerUid == '')
+          && ('ownerEmail' in ph)
+          && ph.ownerEmail is string
+          && ph.ownerEmail.lower() == request.auth.token.email.lower()
+        );
+    }
+
+    function isExistingPharmacyVerifiedOwner(pharmacyId) {
+      return isSignedIn()
+        && isValidId(pharmacyId)
+        && exists(/databases/$(database)/documents/pharmacies/$(pharmacyId))
+        && isExistingPharmacyOwnerDoc(get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data);
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
+        && ('email' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email is string
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email.lower() == request.auth.token.email.lower();
+    }
+
+    function isValidDosageForm(form) {
+      return form is string && form in ['tablet', 'capsule', 'syrup', 'injection', 'cream', 'drops', 'other'];
+    }
+
+    function isWithinOperationalExpiryDeadline(ph) {
+      return (
+        (('membershipExpiresAt' in ph) && ph.membershipExpiresAt is timestamp && request.time <= ph.membershipExpiresAt)
+        || (
+          ph.subscriptionStatus == 'trial'
+          && (!('membershipExpiresAt' in ph) || ph.membershipExpiresAt == null)
+          && ('trialEndsAt' in ph) && ph.trialEndsAt is timestamp
+          && request.time <= ph.trialEndsAt
+        )
+        || (
+          ph.subscriptionStatus == 'active'
+          && ('gracePeriodEndsAt' in ph) && ph.gracePeriodEndsAt is timestamp
+          && ('membershipExpiresAt' in ph) && ph.membershipExpiresAt is timestamp
+          && request.time <= ph.gracePeriodEndsAt
+        )
+      );
+    }
+
+    function isOperationalSubscriptionData(ph) {
+      return ('subscriptionStatus' in ph)
+        && ph.subscriptionStatus is string
+        && ph.subscriptionStatus in ['trial', 'active']
+        && (!('gracePeriodEndsAt' in ph) || ph.gracePeriodEndsAt == null || ph.gracePeriodEndsAt is timestamp)
+        && isWithinOperationalExpiryDeadline(ph);
+    }
+
+    function isOperationalPharmacy(pharmacyId) {
+      return exists(/databases/$(database)/documents/pharmacies/$(pharmacyId))
+        && isOperationalSubscriptionData(get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data);
+    }
+
+    function isValidNewProduct(data, productId) {
+      return data.keys().hasAll([
+          'productId',
+          'pharmacyId',
+          'name',
+          'nameLower',
+          'genericName',
+          'genericNameLower',
+          'strength',
+          'dosageForm',
+          'manufacturer',
+          'packSize',
+          'unitsPerPack',
+          'baseUnit',
+          'packagingUnits',
+          'packConfigConfirmed',
+          'mrpPaise',
+          'gstPercent',
+          'lowStockThreshold',
+          'isScheduleH',
+          'barcodes',
+          'source',
+          'verified',
+          'verifiedByUid',
+          'verifiedAt',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'productId',
+          'pharmacyId',
+          'catalogueId',
+          'productType',
+          'categoryId',
+          'categoryName',
+          'brand',
+          'sku',
+          'skuLower',
+          'trackBatchExpiry',
+          'preferredSupplierName',
+          'preferredSupplierId',
+          'name',
+          'nameLower',
+          'genericName',
+          'genericNameLower',
+          'composition',
+          'strength',
+          'dosageForm',
+          'manufacturer',
+          'packSize',
+          'unitsPerPack',
+          'baseUnit',
+          'packagingUnits',
+          'packConfigConfirmed',
+          'sellingPricePaise',
+          'mrpPaise',
+          'gstPercent',
+          'hsnCode',
+          'taxCategory',
+          'lowStockThreshold',
+          'minStockUnits',
+          'maxStockUnits',
+          'isScheduleH',
+          'barcodes',
+          'notes',
+          'source',
+          'verified',
+          'verifiedByUid',
+          'verifiedAt',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.productId == productId
+        && isValidId(data.pharmacyId)
+        && (!('catalogueId' in data) || (data.catalogueId is string && data.catalogueId.size() >= 1 && data.catalogueId.size() <= 120))
+        && (!('productType' in data) || (data.productType is string && data.productType in ['medicine', 'general']))
+        && (!('categoryId' in data) || data.categoryId == null || (data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64))
+        && (!('categoryName' in data) || data.categoryName == null || (data.categoryName is string && data.categoryName.size() <= 80))
+        && (!('brand' in data) || data.brand == null || (data.brand is string && data.brand.size() <= 120))
+        && (!('sku' in data) || data.sku == null || (data.sku is string && data.sku.size() <= 64))
+        && (!('skuLower' in data) || data.skuLower == null || (data.skuLower is string && data.skuLower.size() <= 64))
+        && (!('trackBatchExpiry' in data) || data.trackBatchExpiry is bool)
+        && (!('preferredSupplierName' in data) || data.preferredSupplierName == null || (data.preferredSupplierName is string && data.preferredSupplierName.size() <= 160))
+        && (!('preferredSupplierId' in data) || data.preferredSupplierId == null || isValidId(data.preferredSupplierId))
+        && (!('hsnCode' in data) || data.hsnCode == null || (data.hsnCode is string && data.hsnCode.matches('^[0-9]{4,8}$')))
+        && (!('taxCategory' in data) || (data.taxCategory is string && data.taxCategory in ['taxable', 'exempt', 'nil_rated', 'non_gst']))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400))
+        && (!('productType' in data) || data.productType == 'medicine')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.nameLower is string && data.nameLower == data.name.lower()
+        && data.genericName is string && data.genericName.size() >= 1 && data.genericName.size() <= 200
+        && data.genericNameLower is string && data.genericNameLower == data.genericName.lower()
+        && (!('composition' in data) || (data.composition is string && data.composition.size() <= 240))
+        && data.strength is string && data.strength.size() >= 1 && data.strength.size() <= 80
+        && isValidDosageForm(data.dosageForm)
+        && data.manufacturer is string && data.manufacturer.size() >= 1 && data.manufacturer.size() <= 160
+        && data.packSize is string && data.packSize.size() >= 1 && data.packSize.size() <= 80
+        && data.unitsPerPack is int && data.unitsPerPack >= 1 && data.unitsPerPack <= 10000
+        && data.baseUnit is string && data.baseUnit.size() >= 1 && data.baseUnit.size() <= 30
+        && data.packagingUnits is list && data.packagingUnits.size() <= 10 && (data.packagingUnits.size() == 0 || data.packagingUnits[0] is map)
+        && data.packConfigConfirmed is bool
+        && data.mrpPaise is int && data.mrpPaise > 0 && data.mrpPaise <= 100000000
+        && (!('sellingPricePaise' in data) || (data.sellingPricePaise is int && data.sellingPricePaise > 0 && data.sellingPricePaise <= data.mrpPaise))
+        && data.gstPercent is int && data.gstPercent in [0, 5, 12, 18]
+        && data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000000
+        && (!('minStockUnits' in data) || (data.minStockUnits is int && data.minStockUnits >= 0 && data.minStockUnits <= 1000000))
+        && (!('maxStockUnits' in data) || (data.maxStockUnits is int && data.maxStockUnits > 0 && data.maxStockUnits <= 10000000))
+        && data.isScheduleH is bool
+        && data.barcodes is list && data.barcodes.size() <= 10 && (data.barcodes.size() == 0 || (data.barcodes[0] is string && data.barcodes[0].matches('^[0-9]{8,14}$')))
+        && data.source is string && data.source in ['pharmacy_entered', 'catalogue', 'imported', 'pharmacist_confirmed_photo']
+        && data.verified == true
+        && data.verifiedByUid == request.auth.uid
+        && data.verifiedAt == request.time
+        && data.status == 'active'
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidProductPriceUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.productId == prevData.productId
+        && nextData.createdAt == prevData.createdAt
+        && nextData.createdByUid == prevData.createdByUid
+        && nextData.diff(prevData).affectedKeys().hasOnly(['mrpPaise', 'sellingPricePaise', 'gstPercent', 'updatedAt'])
+        && nextData.mrpPaise is int && nextData.mrpPaise > 0 && nextData.mrpPaise <= 100000000
+        && (!('sellingPricePaise' in nextData) || (nextData.sellingPricePaise is int && nextData.sellingPricePaise > 0 && nextData.sellingPricePaise <= nextData.mrpPaise))
+        && nextData.gstPercent is int && nextData.gstPercent in [0, 5, 12, 18]
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidProductPackagingUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.productId == prevData.productId
+        && nextData.createdAt == prevData.createdAt
+        && nextData.createdByUid == prevData.createdByUid
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'baseUnit',
+          'packagingUnits',
+          'unitsPerPack',
+          'packConfigConfirmed',
+          'packConfirmedByUid',
+          'packConfirmedAt',
+          'minStockUnits',
+          'lowStockThreshold',
+          'maxStockUnits',
+          'updatedAt'
+        ])
+        && nextData.baseUnit is string && nextData.baseUnit.size() >= 1 && nextData.baseUnit.size() <= 30
+        && nextData.packagingUnits is list && nextData.packagingUnits.size() >= 1 && nextData.packagingUnits.size() <= 10
+        && nextData.unitsPerPack is int && nextData.unitsPerPack >= 1 && nextData.unitsPerPack <= 10000
+        && nextData.packConfigConfirmed == true
+        && nextData.packConfirmedByUid == request.auth.uid
+        && nextData.packConfirmedAt == request.time
+        && (!('minStockUnits' in nextData) || (nextData.minStockUnits is int && nextData.minStockUnits >= 0 && nextData.minStockUnits <= 1000000))
+        && (!('lowStockThreshold' in nextData) || (nextData.lowStockThreshold is int && nextData.lowStockThreshold >= 0 && nextData.lowStockThreshold <= 1000000))
+        && (!('maxStockUnits' in nextData) || (nextData.maxStockUnits is int && nextData.maxStockUnits >= 1 && nextData.maxStockUnits <= 1000000))
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewBatch(data, batchId) {
+      return data.keys().hasAll([
+          'batchId',
+          'batchKey',
+          'pharmacyId',
+          'productId',
+          'batchNumber',
+          'expiryDate',
+          'quantityOnHand',
+          'purchasePricePaise',
+          'sellingPricePaise',
+          'mrpPaise',
+          'supplierName',
+          'purchaseId',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'batchId',
+          'batchKey',
+          'pharmacyId',
+          'branchId',
+          'productId',
+          'batchNumber',
+          'mfgDate',
+          'expiryDate',
+          'isNonExpiring',
+          'quantityOnHand',
+          'quarantinedQuantity',
+          'purchasePricePaise',
+          'sellingPricePaise',
+          'mrpPaise',
+          'supplierName',
+          'supplierId',
+          'purchaseId',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.batchId == batchId
+        && isValidId(data.pharmacyId)
+        && isValidId(data.productId)
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && data.batchKey is string && data.batchKey.size() >= 1 && data.batchKey.size() <= 80
+        && data.batchNumber is string && data.batchNumber.size() >= 1 && data.batchNumber.size() <= 64
+        && (!('mfgDate' in data) || data.mfgDate == null || (data.mfgDate is string && data.mfgDate.size() <= 32))
+        && data.expiryDate is string && data.expiryDate.size() >= 7 && data.expiryDate.size() <= 32
+        && (!('isNonExpiring' in data) || data.isNonExpiring is bool)
+        && data.quantityOnHand is int
+        && data.quantityOnHand >= 0
+        && data.quantityOnHand <= 1000000
+        && (
+          data.quantityOnHand > 0
+          || (('isNonExpiring' in data) && data.isNonExpiring == true)
+        )
+        && (!('quarantinedQuantity' in data) || (data.quarantinedQuantity is int && data.quarantinedQuantity >= 0))
+        && data.purchasePricePaise is int && data.purchasePricePaise > 0 && data.purchasePricePaise <= 100000000
+        && data.mrpPaise is int && data.mrpPaise > 0 && data.mrpPaise <= 100000000
+        && data.sellingPricePaise is int && data.sellingPricePaise > 0 && data.sellingPricePaise <= data.mrpPaise
+        && data.supplierName is string && data.supplierName.size() <= 160
+        && (!('supplierId' in data) || data.supplierId == null || isValidId(data.supplierId))
+        && (data.purchaseId == null || isValidId(data.purchaseId))
+        && data.status == 'active'
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBatchPriceUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.batchId == prevData.batchId
+        && nextData.productId == prevData.productId
+        && nextData.batchNumber == prevData.batchNumber
+        && nextData.createdAt == prevData.createdAt
+        && nextData.diff(prevData).affectedKeys().hasOnly(['sellingPricePaise', 'mrpPaise', 'updatedAt'])
+        && nextData.mrpPaise is int && nextData.mrpPaise > 0 && nextData.mrpPaise <= 100000000
+        && nextData.sellingPricePaise is int && nextData.sellingPricePaise > 0 && nextData.sellingPricePaise <= nextData.mrpPaise
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewStockMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceId',
+          'actorUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceId',
+          'notes',
+          'actorUid',
+          'createdAt'
+        ])
+        && data.id == movementId
+        && isValidId(data.pharmacyId)
+        && isValidId(data.batchId)
+        && isValidId(data.productId)
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && (
+          (data.type == 'purchase_in' && data.quantityDelta is int && data.quantityDelta > 0 && data.quantityDelta <= 1000000)
+          || (data.type == 'adjustment' && data.quantityDelta is int && data.quantityDelta != 0 && data.quantityDelta >= -1000000 && data.quantityDelta <= 1000000)
+        )
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000
+        && data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 128
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.actorUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewAuditLog(data) {
+      return data.keys().hasAll([
+          'pharmacyId',
+          'actorUid',
+          'action',
+          'entityType',
+          'entityId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'pharmacyId',
+          'actorUid',
+          'action',
+          'entityType',
+          'entityId',
+          'before',
+          'after',
+          'details',
+          'createdAt'
+        ])
+        && isValidId(data.pharmacyId)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action in [
+          'product_price_updated',
+          'batch_price_updated',
+          'catalogue_batch_added',
+          'complete_sale',
+          'cancel_sale',
+          'general_categories_updated',
+          'confirm_product_packaging',
+          'inventory_adjustment_approved',
+          'inventory_adjustment_rejected'
+        ]
+        && data.entityType is string && data.entityType in ['product', 'batch', 'sale', 'category', 'adjustment_request']
+        && isValidId(data.entityId)
+        && (!('before' in data) || (data.before is map && data.before.size() <= 10))
+        && (!('after' in data) || (data.after is map && data.after.size() <= 10))
+        && (!('details' in data) || (data.details is map && data.details.size() <= 10))
+        && data.createdAt == request.time;
+    }
+
+    function isValidAdjustmentReason(reason) {
+      return reason is string && reason in [
+        'damage',
+        'physical_count_mismatch',
+        'expired_stock',
+        'recalled_stock',
+        'theft_or_loss',
+        'supplier_return',
+        'inward_correction'
+      ];
+    }
+
+    function isValidBatchAdjustmentUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.batchId == prevData.batchId
+        && nextData.productId == prevData.productId
+        && nextData.batchNumber == prevData.batchNumber
+        && prevData.status in ['active', 'quarantined']
+        && nextData.diff(prevData).affectedKeys().hasOnly(['quantityOnHand', 'status', 'updatedAt'])
+        && nextData.quantityOnHand is int && nextData.quantityOnHand >= 0 && nextData.quantityOnHand <= 10000000
+        && nextData.status in ['active', 'quarantined', 'written_off', 'returned']
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewAdjustmentStockMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'previousQuantity',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'referenceDocument',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'previousQuantity',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'referenceDocument',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.id == movementId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.batchId)
+        && isValidId(data.productId)
+        && data.type in ['adjustment', 'write_off']
+        && data.quantityDelta is int && data.quantityDelta >= -10000000 && data.quantityDelta <= 10000000
+        && data.previousQuantity is int && data.previousQuantity >= 0 && data.previousQuantity <= 10000000
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000
+        && data.balanceAfter == data.previousQuantity + data.quantityDelta
+        && data.referenceType == 'inventory_adjustment'
+        && isValidId(data.referenceId)
+        && data.referenceDocument is string && data.referenceDocument.size() >= 2 && data.referenceDocument.size() <= 120
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 320
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewSaleCancelReversalLedgerEntry(data, entryId) {
+      return data.keys().hasAll([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.entryId == entryId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.customerId)
+        && data.entryType == 'sale_cancel_reversal'
+        && data.amountDeltaPaise is int && data.amountDeltaPaise < 0 && data.amountDeltaPaise >= -1000000000
+        && data.balanceAfterPaise is int && data.balanceAfterPaise >= 0
+        && data.referenceType == 'sale_cancel'
+        && isValidId(data.referenceId)
+        && data.referenceNumber is string && data.referenceNumber.size() >= 3 && data.referenceNumber.size() <= 64
+        && data.paymentMode == null
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 240))
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewInventoryAdjustment(data, adjustmentId) {
+      return data.keys().hasAll([
+          'adjustmentId',
+          'requestId',
+          'pharmacyId',
+          'branchId',
+          'productId',
+          'productNameSnapshot',
+          'batchId',
+          'batchNumberSnapshot',
+          'previousQuantity',
+          'adjustedQuantity',
+          'quantityDelta',
+          'reason',
+          'referenceDocument',
+          'notes',
+          'movementId',
+          'adjustedByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'adjustmentId',
+          'requestId',
+          'pharmacyId',
+          'branchId',
+          'productId',
+          'productNameSnapshot',
+          'batchId',
+          'batchNumberSnapshot',
+          'previousQuantity',
+          'adjustedQuantity',
+          'quantityDelta',
+          'reason',
+          'referenceDocument',
+          'notes',
+          'movementId',
+          'adjustedByUid',
+          'createdAt'
+        ])
+        && data.adjustmentId == adjustmentId
+        && isValidId(data.requestId)
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.productId)
+        && data.productNameSnapshot is string && data.productNameSnapshot.size() >= 1 && data.productNameSnapshot.size() <= 160
+        && isValidId(data.batchId)
+        && data.batchNumberSnapshot is string && data.batchNumberSnapshot.size() >= 1 && data.batchNumberSnapshot.size() <= 64
+        && data.previousQuantity is int && data.previousQuantity >= 0 && data.previousQuantity <= 10000000
+        && data.adjustedQuantity is int && data.adjustedQuantity >= 0 && data.adjustedQuantity <= 10000000
+        && data.quantityDelta is int && data.quantityDelta == data.adjustedQuantity - data.previousQuantity
+        && isValidAdjustmentReason(data.reason)
+        && data.referenceDocument is string && data.referenceDocument.size() >= 2 && data.referenceDocument.size() <= 120
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.movementId)
+        && data.adjustedByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewStockAdjustmentRequest(data, requestId) {
+      return data.keys().hasAll([
+          'requestId',
+          'requestNumber',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'productId',
+          'productNameSnapshot',
+          'batchId',
+          'batchNumberSnapshot',
+          'expiryDateSnapshot',
+          'currentQuantitySnapshot',
+          'requestedQuantity',
+          'quantityDelta',
+          'reason',
+          'notes',
+          'markBatchStatus',
+          'status',
+          'requestedByUid',
+          'requestedByEmail',
+          'requestedByName',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedByName',
+          'reviewedAt',
+          'rejectionReason',
+          'approvedAdjustmentId',
+          'approvedMovementId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId',
+          'requestNumber',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'productId',
+          'productNameSnapshot',
+          'batchId',
+          'batchNumberSnapshot',
+          'expiryDateSnapshot',
+          'currentQuantitySnapshot',
+          'requestedQuantity',
+          'quantityDelta',
+          'reason',
+          'notes',
+          'markBatchStatus',
+          'status',
+          'requestedByUid',
+          'requestedByEmail',
+          'requestedByName',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedByName',
+          'reviewedAt',
+          'rejectionReason',
+          'approvedAdjustmentId',
+          'approvedMovementId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.requestId == requestId
+        && data.requestNumber is string && data.requestNumber.size() >= 4 && data.requestNumber.size() <= 64
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 128
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.productId)
+        && data.productNameSnapshot is string && data.productNameSnapshot.size() >= 1 && data.productNameSnapshot.size() <= 160
+        && isValidId(data.batchId)
+        && data.batchNumberSnapshot is string && data.batchNumberSnapshot.size() >= 1 && data.batchNumberSnapshot.size() <= 64
+        && data.expiryDateSnapshot is string && data.expiryDateSnapshot.size() <= 40
+        && data.currentQuantitySnapshot is int && data.currentQuantitySnapshot >= 0 && data.currentQuantitySnapshot <= 10000000
+        && data.requestedQuantity is int && data.requestedQuantity >= 0 && data.requestedQuantity <= 10000000
+        && data.quantityDelta is int && data.quantityDelta == data.requestedQuantity - data.currentQuantitySnapshot
+        && isValidAdjustmentReason(data.reason)
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 300))
+        && (data.markBatchStatus == null || data.markBatchStatus in ['active', 'quarantined', 'written_off', 'returned'])
+        && data.status == 'pending'
+        && data.requestedByUid == request.auth.uid
+        && (data.requestedByEmail == null || (data.requestedByEmail is string && data.requestedByEmail.size() <= 160))
+        && (data.requestedByName == null || (data.requestedByName is string && data.requestedByName.size() <= 160))
+        && data.reviewedByUid == null
+        && data.reviewedByEmail == null
+        && data.reviewedByName == null
+        && data.reviewedAt == null
+        && data.rejectionReason == null
+        && data.approvedAdjustmentId == null
+        && data.approvedMovementId == null
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidApproveStockAdjustmentRequest(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.requestId == prevData.requestId
+        && nextData.branchId == prevData.branchId
+        && prevData.status == 'pending'
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'status',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedByName',
+          'reviewedAt',
+          'rejectionReason',
+          'approvedAdjustmentId',
+          'approvedMovementId',
+          'updatedAt'
+        ])
+        && nextData.status == 'approved'
+        && nextData.reviewedByUid == request.auth.uid
+        && (nextData.reviewedByEmail == null || (nextData.reviewedByEmail is string && nextData.reviewedByEmail.size() <= 160))
+        && (nextData.reviewedByName == null || (nextData.reviewedByName is string && nextData.reviewedByName.size() <= 160))
+        && nextData.reviewedAt == request.time
+        && nextData.rejectionReason == null
+        && isValidId(nextData.approvedAdjustmentId)
+        && isValidId(nextData.approvedMovementId)
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidRejectStockAdjustmentRequest(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.requestId == prevData.requestId
+        && nextData.branchId == prevData.branchId
+        && prevData.status == 'pending'
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'status',
+          'rejectionReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedByName',
+          'reviewedAt',
+          'updatedAt'
+        ])
+        && nextData.status == 'rejected'
+        && nextData.rejectionReason is string && nextData.rejectionReason.size() >= 3 && nextData.rejectionReason.size() <= 300
+        && nextData.reviewedByUid == request.auth.uid
+        && (nextData.reviewedByEmail == null || (nextData.reviewedByEmail is string && nextData.reviewedByEmail.size() <= 160))
+        && (nextData.reviewedByName == null || (nextData.reviewedByName is string && nextData.reviewedByName.size() <= 160))
+        && nextData.reviewedAt == request.time
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewScanAuditLog(data) {
+      return data.keys().hasAll([
+          'pharmacyId',
+          'branchId',
+          'actorUid',
+          'action',
+          'entityType',
+          'entityId',
+          'reason',
+          'before',
+          'after',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'pharmacyId',
+          'branchId',
+          'actorUid',
+          'action',
+          'entityType',
+          'entityId',
+          'reason',
+          'before',
+          'after',
+          'createdAt'
+        ])
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action in [
+          'scan_confirmed',
+          'scan_linked_product',
+          'scan_linked_batch',
+          'scan_created_draft_purchase',
+          'scan_pos_added',
+          'scan_opened_url_external',
+          'scan_opened_url_blocked',
+          'scan_cancelled',
+          'scan_rejected'
+        ]
+        && data.entityType is string && data.entityType in ['batch', 'product', 'purchase', 'scan_event']
+        && isValidId(data.entityId)
+        && data.reason is string && data.reason.size() <= 320
+        && data.before == null
+        && data.after is map
+        && data.after.size() == 15
+        && data.after.keys().hasAll([
+          'captureMethod',
+          'symbology',
+          'classification',
+          'parserVersion',
+          'payloadHashSha256',
+          'sanitizedPreview',
+          'gtin',
+          'batchNumber',
+          'verificationStatus',
+          'verificationProvider',
+          'catalogueMatchOutcome',
+          'staffDecision',
+          'productId',
+          'batchId',
+          'purchaseId'
+        ])
+        && data.after.payloadHashSha256 is string
+        && data.after.payloadHashSha256.matches('^[a-f0-9]{64}$')
+        && data.createdAt == request.time;
+    }
+
+    function isValidPharmacyInvoiceSeqBump(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && (!('ownerUid' in prevData) || nextData.ownerUid == prevData.ownerUid)
+        && nextData.diff(prevData).affectedKeys().hasOnly(['nextInvoiceSeq', 'updatedAt'])
+        && nextData.nextInvoiceSeq is int
+        && nextData.nextInvoiceSeq >= 2
+        && nextData.nextInvoiceSeq <= 1000000000
+        && (
+          (!('nextInvoiceSeq' in prevData) || prevData.nextInvoiceSeq == null || prevData.nextInvoiceSeq == 0)
+            ? nextData.nextInvoiceSeq == 2
+            : (prevData.nextInvoiceSeq is int && nextData.nextInvoiceSeq == prevData.nextInvoiceSeq + 1)
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidPharmacyReceiptSeqBump(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && (!('ownerUid' in prevData) || nextData.ownerUid == prevData.ownerUid)
+        && nextData.diff(prevData).affectedKeys().hasOnly(['nextReceiptSeq', 'updatedAt'])
+        && nextData.nextReceiptSeq is int
+        && nextData.nextReceiptSeq >= 2
+        && nextData.nextReceiptSeq <= 1000000000
+        && (
+          (!('nextReceiptSeq' in prevData) || prevData.nextReceiptSeq == null || prevData.nextReceiptSeq == 0)
+            ? nextData.nextReceiptSeq == 2
+            : (prevData.nextReceiptSeq is int && nextData.nextReceiptSeq == prevData.nextReceiptSeq + 1)
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidSaleCreditSettlementUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.saleId == prevData.saleId
+        && (!('status' in prevData) || prevData.status != 'cancelled')
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'creditPaidPaise',
+          'creditRemainingPaise',
+          'paymentStatus',
+          'creditSettledAt',
+          'updatedAt'
+        ])
+        && nextData.creditPaidPaise is int
+        && nextData.creditRemainingPaise is int
+        && nextData.creditRemainingPaise >= 0
+        && nextData.creditPaidPaise > (('creditPaidPaise' in prevData && prevData.creditPaidPaise is int) ? prevData.creditPaidPaise : 0)
+        && nextData.creditRemainingPaise < (
+          ('creditRemainingPaise' in prevData && prevData.creditRemainingPaise is int)
+            ? prevData.creditRemainingPaise
+            : (
+              (('creditDuePaise' in prevData && prevData.creditDuePaise is int) ? prevData.creditDuePaise : 0)
+              - (('creditPaidPaise' in prevData && prevData.creditPaidPaise is int) ? prevData.creditPaidPaise : 0)
+            )
+        )
+        && (
+          nextData.creditPaidPaise - (('creditPaidPaise' in prevData && prevData.creditPaidPaise is int) ? prevData.creditPaidPaise : 0)
+        ) == (
+          (
+            ('creditRemainingPaise' in prevData && prevData.creditRemainingPaise is int)
+              ? prevData.creditRemainingPaise
+              : (
+                (('creditDuePaise' in prevData && prevData.creditDuePaise is int) ? prevData.creditDuePaise : 0)
+                - (('creditPaidPaise' in prevData && prevData.creditPaidPaise is int) ? prevData.creditPaidPaise : 0)
+              )
+          ) - nextData.creditRemainingPaise
+        )
+        && nextData.paymentStatus == (nextData.creditRemainingPaise == 0 ? 'paid' : 'partial')
+        && (
+          nextData.creditRemainingPaise == 0
+            ? nextData.creditSettledAt == request.time
+            : (!('creditSettledAt' in nextData) || nextData.creditSettledAt == (('creditSettledAt' in prevData) ? prevData.creditSettledAt : null))
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidPharmacyReturnSeqBump(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && (!('ownerUid' in prevData) || nextData.ownerUid == prevData.ownerUid)
+        && nextData.updatedAt == request.time
+        && (
+          (
+            nextData.diff(prevData).affectedKeys().hasOnly(['nextCreditNoteSeq', 'updatedAt'])
+            && nextData.nextCreditNoteSeq is int
+            && nextData.nextCreditNoteSeq >= 2
+            && nextData.nextCreditNoteSeq <= 1000000000
+            && (
+              (!('nextCreditNoteSeq' in prevData) || prevData.nextCreditNoteSeq == null || prevData.nextCreditNoteSeq == 0)
+                ? nextData.nextCreditNoteSeq == 2
+                : (prevData.nextCreditNoteSeq is int && nextData.nextCreditNoteSeq == prevData.nextCreditNoteSeq + 1)
+            )
+          )
+          || (
+            nextData.diff(prevData).affectedKeys().hasOnly(['nextDebitNoteSeq', 'updatedAt'])
+            && nextData.nextDebitNoteSeq is int
+            && nextData.nextDebitNoteSeq >= 2
+            && nextData.nextDebitNoteSeq <= 1000000000
+            && (
+              (!('nextDebitNoteSeq' in prevData) || prevData.nextDebitNoteSeq == null || prevData.nextDebitNoteSeq == 0)
+                ? nextData.nextDebitNoteSeq == 2
+                : (prevData.nextDebitNoteSeq is int && nextData.nextDebitNoteSeq == prevData.nextDebitNoteSeq + 1)
+            )
+          )
+        );
+    }
+
+    function isValidSaleReturnCreditUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.saleId == prevData.saleId
+        && ('status' in prevData && prevData.status == 'completed')
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'creditRemainingPaise',
+          'paymentStatus',
+          'creditSettledAt',
+          'updatedAt'
+        ])
+        && nextData.creditRemainingPaise is int
+        && nextData.creditRemainingPaise >= 0
+        && nextData.creditRemainingPaise < (
+          ('creditRemainingPaise' in prevData && prevData.creditRemainingPaise is int)
+            ? prevData.creditRemainingPaise
+            : (
+              (('creditDuePaise' in prevData && prevData.creditDuePaise is int) ? prevData.creditDuePaise : 0)
+              - (('creditPaidPaise' in prevData && prevData.creditPaidPaise is int) ? prevData.creditPaidPaise : 0)
+            )
+        )
+        && nextData.paymentStatus == (nextData.creditRemainingPaise == 0 ? 'paid' : 'partial')
+        && (
+          nextData.creditRemainingPaise == 0
+            ? nextData.creditSettledAt == request.time
+            : (!('creditSettledAt' in nextData) || nextData.creditSettledAt == (('creditSettledAt' in prevData) ? prevData.creditSettledAt : null))
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidBatchPurchaseReturnDeduction(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.batchId == prevData.batchId
+        && nextData.productId == prevData.productId
+        && nextData.batchNumber == prevData.batchNumber
+        && prevData.status == 'active'
+        && nextData.diff(prevData).affectedKeys().hasOnly(['quantityOnHand', 'updatedAt'])
+        && nextData.quantityOnHand is int
+        && nextData.quantityOnHand >= 0
+        && prevData.quantityOnHand is int
+        && nextData.quantityOnHand < prevData.quantityOnHand
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidBatchSalesReturnInspectionUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.batchId == prevData.batchId
+        && nextData.productId == prevData.productId
+        && nextData.batchNumber == prevData.batchNumber
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'quantityOnHand',
+          'quarantinedQuantity',
+          'updatedAt'
+        ])
+        && (
+          !nextData.diff(prevData).affectedKeys().hasAny(['quantityOnHand'])
+          || (
+            prevData.status == 'active'
+            && nextData.quantityOnHand is int
+            && nextData.quantityOnHand <= 10000000
+            && prevData.quantityOnHand is int
+            && nextData.quantityOnHand > prevData.quantityOnHand
+          )
+        )
+        && (
+          !nextData.diff(prevData).affectedKeys().hasAny(['quarantinedQuantity'])
+          || (
+            nextData.quarantinedQuantity is int
+            && nextData.quarantinedQuantity <= 10000000
+            && nextData.quarantinedQuantity > (('quarantinedQuantity' in prevData && prevData.quarantinedQuantity is int) ? prevData.quarantinedQuantity : 0)
+          )
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidBatchSaleDeduction(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.batchId == prevData.batchId
+        && nextData.productId == prevData.productId
+        && nextData.batchNumber == prevData.batchNumber
+        && prevData.status == 'active'
+        && nextData.diff(prevData).affectedKeys().hasOnly(['quantityOnHand', 'updatedAt'])
+        && nextData.quantityOnHand is int
+        && nextData.quantityOnHand >= 0
+        && prevData.quantityOnHand is int
+        && nextData.quantityOnHand < prevData.quantityOnHand
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidSaleCancelUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.saleId == prevData.saleId
+        && ('status' in prevData && prevData.status == 'completed')
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'status',
+          'paymentStatus',
+          'creditRemainingPaise',
+          'cancelReason',
+          'cancelIdempotencyKey',
+          'cancelRestoredBatches',
+          'cancelSkippedBatches',
+          'cancelledAt',
+          'cancelledByUid',
+          'shareRevoked',
+          'updatedAt'
+        ])
+        && nextData.status == 'cancelled'
+        && nextData.paymentStatus == 'cancelled'
+        && nextData.creditRemainingPaise == 0
+        && nextData.cancelReason is string && nextData.cancelReason.size() >= 3 && nextData.cancelReason.size() <= 200
+        && (nextData.cancelIdempotencyKey == null || (nextData.cancelIdempotencyKey is string && nextData.cancelIdempotencyKey.size() >= 8 && nextData.cancelIdempotencyKey.size() <= 128))
+        && nextData.cancelRestoredBatches is list && nextData.cancelRestoredBatches.size() <= 100
+        && nextData.cancelSkippedBatches is list && nextData.cancelSkippedBatches.size() <= 100
+        && nextData.cancelledAt == request.time
+        && nextData.cancelledByUid == request.auth.uid
+        && nextData.shareRevoked == true
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidBatchSaleCancelRestore(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.batchId == prevData.batchId
+        && nextData.productId == prevData.productId
+        && nextData.batchNumber == prevData.batchNumber
+        && prevData.status == 'active'
+        && nextData.diff(prevData).affectedKeys().hasOnly(['quantityOnHand', 'updatedAt'])
+        && nextData.quantityOnHand is int
+        && prevData.quantityOnHand is int
+        && nextData.quantityOnHand > prevData.quantityOnHand
+        && nextData.quantityOnHand <= 10000000
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewSaleCancelInMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.id == movementId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.batchId)
+        && isValidId(data.productId)
+        && data.type == 'sale_cancel_in'
+        && data.quantityDelta is int && data.quantityDelta > 0 && data.quantityDelta <= 1000000
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000
+        && data.referenceType == 'sale_cancel'
+        && isValidId(data.referenceId)
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 200
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewSale(data, saleId) {
+      return data.keys().hasAll([
+          'saleId',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'invoiceNumber',
+          'financialYear',
+          'customerName',
+          'customerPhone',
+          'customerGstin',
+          'supplyType',
+          'placeOfSupplyState',
+          'subtotalPaise',
+          'discountPaise',
+          'gstPaise',
+          'roundOffPaise',
+          'totalPaise',
+          'paymentMode',
+          'paymentComponents',
+          'paymentStatus',
+          'collectedPaise',
+          'creditDuePaise',
+          'amountPaidPaise',
+          'changePaise',
+          'status',
+          'shareToken',
+          'shareRevoked',
+          'shareExpiresAt',
+          'scheduleH',
+          'lines',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'saleId',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'invoiceNumber',
+          'financialYear',
+          'customerName',
+          'customerPhone',
+          'customerGstin',
+          'supplyType',
+          'placeOfSupplyState',
+          'subtotalPaise',
+          'discountPaise',
+          'gstPaise',
+          'roundOffPaise',
+          'totalPaise',
+          'paymentMode',
+          'paymentComponents',
+          'paymentStatus',
+          'collectedPaise',
+          'creditDuePaise',
+          'creditPaidPaise',
+          'creditRemainingPaise',
+          'creditDueDate',
+          'creditSettledAt',
+          'amountPaidPaise',
+          'changePaise',
+          'status',
+          'shareToken',
+          'shareRevoked',
+          'shareExpiresAt',
+          'scheduleH',
+          'lines',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && isValidId(data.pharmacyId)
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 128 && data.idempotencyKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.saleId == saleId
+        && data.saleId == data.pharmacyId + '_' + data.idempotencyKey
+        && (data.branchId == null || isValidId(data.branchId))
+        && (data.customerId == null || isValidId(data.customerId))
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 64
+        && data.financialYear is string && data.financialYear.size() >= 4 && data.financialYear.size() <= 16
+        && (data.customerName == null || (data.customerName is string && data.customerName.size() <= 160))
+        && (data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 32))
+        && (data.customerGstin == null || (data.customerGstin is string && data.customerGstin.size() <= 20))
+        && data.supplyType is string && data.supplyType in ['intra_state', 'inter_state']
+        && (data.placeOfSupplyState == null || (data.placeOfSupplyState is string && data.placeOfSupplyState.size() <= 64))
+        && data.subtotalPaise is int && data.subtotalPaise >= 0 && data.subtotalPaise <= 1000000000
+        && data.discountPaise is int && data.discountPaise >= 0 && data.discountPaise <= data.subtotalPaise
+        && data.gstPaise is int && data.gstPaise >= 0 && data.gstPaise <= data.subtotalPaise
+        && data.roundOffPaise is int && data.roundOffPaise >= -100 && data.roundOffPaise <= 100
+        && data.totalPaise is int && data.totalPaise >= 0 && data.totalPaise <= 1000000000
+        && data.totalPaise == data.subtotalPaise - data.discountPaise + data.roundOffPaise
+        && data.paymentMode is string && data.paymentMode in ['cash', 'upi', 'card', 'credit', 'split']
+        && data.paymentComponents is list && data.paymentComponents.size() <= 4 && (data.paymentComponents.size() == 0 || data.paymentComponents[0] is map)
+        && data.paymentStatus is string && data.paymentStatus in ['paid', 'partial', 'credit']
+        && data.collectedPaise is int && data.collectedPaise >= 0
+        && data.creditDuePaise is int && data.creditDuePaise >= 0
+        && data.collectedPaise + data.creditDuePaise == data.totalPaise
+        && (data.creditDuePaise == 0 || (data.customerId != null && isValidId(data.customerId)))
+        && data.amountPaidPaise is int && data.amountPaidPaise >= 0
+        && data.changePaise is int && data.changePaise >= 0
+        && data.status == 'completed'
+        && data.shareToken is string && data.shareToken.size() >= 32 && data.shareToken.size() <= 128
+        && data.shareRevoked == false
+        && data.shareExpiresAt is string && data.shareExpiresAt.size() >= 10 && data.shareExpiresAt.size() <= 40
+        && (data.scheduleH == null || (data.scheduleH is map && data.scheduleH.size() <= 12))
+        && data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 100 && data.lines[0] is map
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidNewSaleOutMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.id == movementId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.batchId)
+        && isValidId(data.productId)
+        && data.type == 'sale_out'
+        && data.quantityDelta is int && data.quantityDelta < 0 && data.quantityDelta >= -1000000
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000
+        && data.referenceType == 'sale'
+        && isValidId(data.referenceId)
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewCustomer(data, customerId) {
+      return data.keys().hasAll([
+          'customerId',
+          'pharmacyId',
+          'name',
+          'phone',
+          'email',
+          'address',
+          'gstin',
+          'creditLimitPaise',
+          'notes',
+          'status',
+          'creditBalancePaise',
+          'totalSpentPaise',
+          'totalInvoicesCount',
+          'lastPurchaseAt',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'customerId',
+          'pharmacyId',
+          'name',
+          'phone',
+          'email',
+          'address',
+          'gstin',
+          'creditLimitPaise',
+          'creditPeriodDays',
+          'udhaarEnabled',
+          'notes',
+          'status',
+          'creditBalancePaise',
+          'totalRepaymentsPaise',
+          'lastPaymentAt',
+          'totalSpentPaise',
+          'totalInvoicesCount',
+          'lastPurchaseAt',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.customerId == customerId
+        && isValidId(data.pharmacyId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.phone is string && data.phone.matches('^\\+91[0-9]{10}$')
+        && (data.email == null || (data.email is string && data.email.size() >= 3 && data.email.size() <= 160))
+        && (data.address == null || (data.address is string && data.address.size() <= 250))
+        && (data.gstin == null || (data.gstin is string && data.gstin.matches('^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$')))
+        && (data.creditLimitPaise == null || (data.creditLimitPaise is int && data.creditLimitPaise >= 0 && data.creditLimitPaise <= 1000000000 && isOwner(data.pharmacyId)))
+        && (!('creditPeriodDays' in data) || data.creditPeriodDays == null || (data.creditPeriodDays is int && data.creditPeriodDays >= 0 && data.creditPeriodDays <= 365))
+        && (!('udhaarEnabled' in data) || data.udhaarEnabled is bool)
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 500))
+        && (data.status == 'active' || (data.status == 'archived' && isOwner(data.pharmacyId)))
+        && data.creditBalancePaise == 0
+        && data.totalSpentPaise == 0
+        && data.totalInvoicesCount == 0
+        && data.lastPurchaseAt == null
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomerProfileUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'name',
+          'phone',
+          'email',
+          'address',
+          'gstin',
+          'creditLimitPaise',
+          'creditPeriodDays',
+          'udhaarEnabled',
+          'notes',
+          'status',
+          'updatedAt'
+        ])
+        && nextData.name is string && nextData.name.size() >= 2 && nextData.name.size() <= 120
+        && nextData.phone is string && nextData.phone.matches('^\\+91[0-9]{10}$')
+        && (nextData.email == null || (nextData.email is string && nextData.email.size() >= 3 && nextData.email.size() <= 160))
+        && (nextData.address == null || (nextData.address is string && nextData.address.size() <= 250))
+        && (nextData.gstin == null || (nextData.gstin is string && nextData.gstin.matches('^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$')))
+        && (nextData.notes == null || (nextData.notes is string && nextData.notes.size() <= 500))
+        && (!('creditPeriodDays' in nextData) || nextData.creditPeriodDays == null || (nextData.creditPeriodDays is int && nextData.creditPeriodDays >= 0 && nextData.creditPeriodDays <= 365))
+        && (!('udhaarEnabled' in nextData) || nextData.udhaarEnabled is bool)
+        && (
+          nextData.status == 'active'
+          || (
+            nextData.status == 'archived'
+            && ((('status' in prevData) && prevData.status == 'archived') || isOwner(prevData.pharmacyId))
+          )
+        )
+        && (
+          nextData.get('creditLimitPaise', null) == prevData.get('creditLimitPaise', null)
+          || (
+            isOwner(prevData.pharmacyId)
+            && (nextData.creditLimitPaise == null || (nextData.creditLimitPaise is int && nextData.creditLimitPaise >= 0 && nextData.creditLimitPaise <= 1000000000))
+          )
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidCustomerSaleUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'totalSpentPaise',
+          'totalInvoicesCount',
+          'lastPurchaseAt',
+          'creditBalancePaise',
+          'updatedAt'
+        ])
+        && (!('status' in prevData) || prevData.status != 'archived')
+        && nextData.totalSpentPaise is int
+        && nextData.totalSpentPaise >= (('totalSpentPaise' in prevData && prevData.totalSpentPaise is int) ? prevData.totalSpentPaise : 0)
+        && nextData.totalInvoicesCount is int
+        && nextData.totalInvoicesCount == ((('totalInvoicesCount' in prevData && prevData.totalInvoicesCount is int) ? prevData.totalInvoicesCount : 0) + 1)
+        && nextData.creditBalancePaise is int
+        && nextData.creditBalancePaise >= (('creditBalancePaise' in prevData && prevData.creditBalancePaise is int) ? prevData.creditBalancePaise : 0)
+        && (
+          nextData.creditBalancePaise == (('creditBalancePaise' in prevData && prevData.creditBalancePaise is int) ? prevData.creditBalancePaise : 0)
+          || !('creditLimitPaise' in prevData)
+          || prevData.creditLimitPaise == null
+          || !(prevData.creditLimitPaise is int)
+          || nextData.creditBalancePaise <= prevData.creditLimitPaise
+        )
+        && nextData.lastPurchaseAt == request.time
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidCustomerPaymentUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'creditBalancePaise',
+          'totalRepaymentsPaise',
+          'lastPaymentAt',
+          'updatedAt'
+        ])
+        && ('creditBalancePaise' in prevData) && prevData.creditBalancePaise is int && prevData.creditBalancePaise > 0
+        && nextData.creditBalancePaise is int
+        && nextData.creditBalancePaise >= 0
+        && nextData.creditBalancePaise < prevData.creditBalancePaise
+        && nextData.totalRepaymentsPaise is int
+        && nextData.totalRepaymentsPaise == (
+          (('totalRepaymentsPaise' in prevData && prevData.totalRepaymentsPaise is int) ? prevData.totalRepaymentsPaise : 0)
+          + (prevData.creditBalancePaise - nextData.creditBalancePaise)
+        )
+        && nextData.lastPaymentAt == request.time
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidCustomerReturnCreditUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.diff(prevData).affectedKeys().hasOnly(['creditBalancePaise', 'updatedAt'])
+        && ('creditBalancePaise' in prevData) && prevData.creditBalancePaise is int && prevData.creditBalancePaise > 0
+        && nextData.creditBalancePaise is int
+        && nextData.creditBalancePaise >= 0
+        && nextData.creditBalancePaise < prevData.creditBalancePaise
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidCustomerSaleCancelUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'totalSpentPaise',
+          'creditBalancePaise',
+          'updatedAt'
+        ])
+        && nextData.totalSpentPaise is int
+        && nextData.totalSpentPaise >= 0
+        && nextData.totalSpentPaise <= (('totalSpentPaise' in prevData && prevData.totalSpentPaise is int) ? prevData.totalSpentPaise : 0)
+        && nextData.creditBalancePaise is int
+        && nextData.creditBalancePaise >= 0
+        && nextData.creditBalancePaise <= (('creditBalancePaise' in prevData && prevData.creditBalancePaise is int) ? prevData.creditBalancePaise : 0)
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidSupplierReturnUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'totalReturnedPaise',
+          'payableBalancePaise',
+          'updatedAt'
+        ])
+        && nextData.totalReturnedPaise is int
+        && nextData.totalReturnedPaise >= (('totalReturnedPaise' in prevData && prevData.totalReturnedPaise is int) ? prevData.totalReturnedPaise : 0)
+        && nextData.totalReturnedPaise <= 1000000000
+        && (
+          !nextData.diff(prevData).affectedKeys().hasAny(['payableBalancePaise'])
+          || (
+            ('payableBalancePaise' in prevData) && prevData.payableBalancePaise is int && prevData.payableBalancePaise > 0
+            && nextData.payableBalancePaise is int
+            && nextData.payableBalancePaise >= 0
+            && nextData.payableBalancePaise < prevData.payableBalancePaise
+          )
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewSaleCreditLedgerEntry(data, entryId) {
+      return data.keys().hasAll([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.entryId == entryId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.customerId)
+        && data.entryType == 'sale_credit'
+        && data.amountDeltaPaise is int && data.amountDeltaPaise > 0 && data.amountDeltaPaise <= 1000000000
+        && data.balanceAfterPaise is int && data.balanceAfterPaise >= data.amountDeltaPaise
+        && data.referenceType == 'sale'
+        && isValidId(data.referenceId)
+        && data.referenceNumber is string && data.referenceNumber.size() >= 3 && data.referenceNumber.size() <= 64
+        && data.paymentMode == null
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 240))
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewCustomerPaymentLedgerEntry(data, entryId) {
+      return data.keys().hasAll([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.entryId == entryId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.customerId)
+        && data.entryType == 'payment'
+        && data.amountDeltaPaise is int && data.amountDeltaPaise < 0 && data.amountDeltaPaise >= -1000000000
+        && data.balanceAfterPaise is int && data.balanceAfterPaise >= 0
+        && data.referenceType == 'customer_payment'
+        && isValidId(data.referenceId)
+        && data.referenceNumber is string && data.referenceNumber.size() >= 3 && data.referenceNumber.size() <= 64
+        && data.paymentMode in ['cash', 'upi', 'card', 'bank_transfer']
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 240))
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewCustomerPayment(data, paymentId) {
+      return data.keys().hasAll([
+          'paymentId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'customerNameSnapshot',
+          'saleId',
+          'receiptNumber',
+          'paymentDate',
+          'amountPaise',
+          'paymentMode',
+          'referenceNo',
+          'notes',
+          'allocations',
+          'settledFullDues',
+          'idempotencyKey',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'paymentId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'customerNameSnapshot',
+          'saleId',
+          'receiptNumber',
+          'paymentDate',
+          'amountPaise',
+          'paymentMode',
+          'referenceNo',
+          'notes',
+          'allocations',
+          'settledFullDues',
+          'idempotencyKey',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.paymentId == paymentId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.customerId)
+        && data.customerNameSnapshot is string && data.customerNameSnapshot.size() >= 1 && data.customerNameSnapshot.size() <= 120
+        && (data.saleId == null || isValidId(data.saleId))
+        && data.receiptNumber is string && data.receiptNumber.size() >= 3 && data.receiptNumber.size() <= 64
+        && data.paymentDate is string && data.paymentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 1000000000
+        && data.paymentMode in ['cash', 'upi', 'card', 'bank_transfer']
+        && (data.referenceNo == null || (data.referenceNo is string && data.referenceNo.size() <= 80))
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 240))
+        && data.allocations is list && data.allocations.size() <= 200
+        && data.settledFullDues is bool
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 128
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewReturn(data, returnId) {
+      return data.keys().hasAll([
+          'returnId',
+          'pharmacyId',
+          'branchId',
+          'type',
+          'referenceId',
+          'referenceNumber',
+          'creditNoteNumber',
+          'debitNoteNumber',
+          'customerId',
+          'supplierId',
+          'partyName',
+          'reason',
+          'totalPaise',
+          'taxAdjustedPaise',
+          'itcReversalPaise',
+          'discountAdjustedPaise',
+          'refundMode',
+          'inspectionStatus',
+          'inspectedAt',
+          'inspectedByUid',
+          'inspectionNotes',
+          'lines',
+          'idempotencyKey',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'returnId',
+          'pharmacyId',
+          'branchId',
+          'type',
+          'referenceId',
+          'referenceNumber',
+          'creditNoteNumber',
+          'debitNoteNumber',
+          'customerId',
+          'supplierId',
+          'partyName',
+          'reason',
+          'totalPaise',
+          'taxAdjustedPaise',
+          'itcReversalPaise',
+          'discountAdjustedPaise',
+          'refundMode',
+          'inspectionStatus',
+          'inspectedAt',
+          'inspectedByUid',
+          'inspectionNotes',
+          'lines',
+          'idempotencyKey',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.returnId == returnId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && data.type in ['sales_return', 'purchase_return']
+        && isValidId(data.referenceId)
+        && data.referenceNumber is string && data.referenceNumber.size() >= 1 && data.referenceNumber.size() <= 128
+        && (
+          data.type == 'sales_return'
+            ? (
+              data.creditNoteNumber is string && data.creditNoteNumber.size() >= 3 && data.creditNoteNumber.size() <= 64
+              && data.debitNoteNumber == null
+              && data.supplierId == null
+              && (data.customerId == null || isValidId(data.customerId))
+              && data.inspectionStatus == 'pending'
+              && data.inspectedAt == null
+              && data.inspectedByUid == null
+            )
+            : (
+              data.debitNoteNumber is string && data.debitNoteNumber.size() >= 3 && data.debitNoteNumber.size() <= 64
+              && data.creditNoteNumber == null
+              && data.customerId == null
+              && (data.supplierId == null || isValidId(data.supplierId))
+              && data.inspectionStatus == 'inspected'
+              && data.inspectedAt == request.time
+              && data.inspectedByUid == request.auth.uid
+            )
+        )
+        && (data.partyName == null || (data.partyName is string && data.partyName.size() <= 160))
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 240
+        && data.totalPaise is int && data.totalPaise >= 0 && data.totalPaise <= 1000000000
+        && data.taxAdjustedPaise is int && data.taxAdjustedPaise >= 0 && data.taxAdjustedPaise <= 1000000000
+        && data.itcReversalPaise is int && data.itcReversalPaise >= 0 && data.itcReversalPaise <= 1000000000
+        && data.discountAdjustedPaise is int && data.discountAdjustedPaise >= 0 && data.discountAdjustedPaise <= 1000000000
+        && data.refundMode in ['cash', 'upi', 'card', 'credit_adjustment']
+        && (data.inspectionNotes == null || (data.inspectionNotes is string && data.inspectionNotes.size() <= 240))
+        && data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 100
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 128
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewCustomerReturnLedgerEntry(data, entryId) {
+      return data.keys().hasAll([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'customerId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.entryId == entryId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.customerId)
+        && data.entryType == 'return_credit_adjustment'
+        && data.amountDeltaPaise is int && data.amountDeltaPaise < 0 && data.amountDeltaPaise >= -1000000000
+        && data.balanceAfterPaise is int && data.balanceAfterPaise >= 0
+        && data.referenceType == 'sales_return'
+        && isValidId(data.referenceId)
+        && data.referenceNumber is string && data.referenceNumber.size() >= 3 && data.referenceNumber.size() <= 64
+        && data.paymentMode == null
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 240))
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewPurchaseReturnOutMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.id == movementId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.batchId)
+        && isValidId(data.productId)
+        && data.type == 'purchase_return_out'
+        && data.quantityDelta is int && data.quantityDelta < 0 && data.quantityDelta >= -1000000
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000
+        && data.referenceType == 'purchase_return'
+        && isValidId(data.referenceId)
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 240
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewSalesReturnInMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'branchId',
+          'batchId',
+          'productId',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.id == movementId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.batchId)
+        && isValidId(data.productId)
+        && data.type == 'sales_return_in'
+        && data.quantityDelta is int && data.quantityDelta > 0 && data.quantityDelta <= 1000000
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000
+        && data.referenceType == 'sales_return'
+        && isValidId(data.referenceId)
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 240
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidSalesReturnInspectionUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.returnId == prevData.returnId
+        && prevData.type == 'sales_return'
+        && prevData.inspectionStatus == 'pending'
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'inspectionStatus',
+          'inspectedAt',
+          'inspectedByUid',
+          'inspectionNotes',
+          'lines'
+        ])
+        && nextData.inspectionStatus == 'inspected'
+        && nextData.inspectedAt == request.time
+        && nextData.inspectedByUid == request.auth.uid
+        && (nextData.inspectionNotes == null || (nextData.inspectionNotes is string && nextData.inspectionNotes.size() <= 240))
+        && nextData.lines is list
+        && prevData.lines is list
+        && nextData.lines.size() == prevData.lines.size();
+    }
+
+    function isValidNewSupplierDebitNoteLedgerEntry(data, entryId) {
+      return data.keys().hasAll([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'supplierId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'invoiceNumber',
+          'dueDate',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'entryId',
+          'pharmacyId',
+          'branchId',
+          'supplierId',
+          'entryType',
+          'amountDeltaPaise',
+          'balanceAfterPaise',
+          'referenceType',
+          'referenceId',
+          'referenceNumber',
+          'invoiceNumber',
+          'dueDate',
+          'paymentMode',
+          'notes',
+          'createdAt',
+          'createdByUid'
+        ])
+        && data.entryId == entryId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.supplierId)
+        && data.entryType == 'debit_note'
+        && data.amountDeltaPaise is int && data.amountDeltaPaise < 0 && data.amountDeltaPaise >= -1000000000
+        && data.balanceAfterPaise is int && data.balanceAfterPaise >= 0
+        && data.referenceType == 'purchase_return'
+        && isValidId(data.referenceId)
+        && data.referenceNumber is string && data.referenceNumber.size() >= 3 && data.referenceNumber.size() <= 64
+        && (data.invoiceNumber == null || (data.invoiceNumber is string && data.invoiceNumber.size() <= 80))
+        && data.dueDate == null
+        && data.paymentMode == null
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 240))
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewProductBarcode(data, barcodeDocId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'productId',
+          'barcode',
+          'symbology',
+          'source',
+          'verified',
+          'verifiedByUid',
+          'verifiedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'productId',
+          'barcode',
+          'symbology',
+          'source',
+          'verified',
+          'verifiedByUid',
+          'verifiedAt'
+        ])
+        && isValidId(data.pharmacyId)
+        && isValidId(data.productId)
+        && data.barcode is string && data.barcode.matches('^[0-9]{8,14}$')
+        && data.id == data.pharmacyId + '_' + data.barcode
+        && barcodeDocId == data.id
+        && data.symbology is string && data.symbology in ['GS1_GTIN14', 'EAN_13']
+        && data.source is string && data.source in ['pharmacy_entered', 'catalogue', 'imported', 'pharmacist_confirmed_photo']
+        && data.verified == true
+        && data.verifiedByUid == request.auth.uid
+        && data.verifiedAt == request.time;
+    }
+
+    function isValidUserMedicine(data) {
+      return data.keys().hasAll([
+          'userId',
+          'medicineName',
+          'genericSalt',
+          'strength',
+          'dosageForm',
+          'manufacturer',
+          'barcode',
+          'batchNumber',
+          'expiryDate',
+          'quantity',
+          'dosageInstructions',
+          'addedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'pharmacyId',
+          'medicineName',
+          'genericSalt',
+          'strength',
+          'dosageForm',
+          'manufacturer',
+          'barcode',
+          'batchNumber',
+          'expiryDate',
+          'quantity',
+          'dosageInstructions',
+          'mrp',
+          'matchSource',
+          'catalogId',
+          'addedAt',
+          'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && (!('pharmacyId' in data) || (data.pharmacyId is string && data.pharmacyId.size() <= 128))
+        && data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 160
+        && data.genericSalt is string && data.genericSalt.size() <= 240
+        && data.strength is string && data.strength.size() <= 80
+        && isValidDosageForm(data.dosageForm)
+        && data.manufacturer is string && data.manufacturer.size() <= 160
+        && data.barcode is string && data.barcode.size() <= 64
+        && data.batchNumber is string && data.batchNumber.size() <= 64
+        && data.expiryDate is string && data.expiryDate.size() <= 20
+        && (data.quantity is int || data.quantity is number) && data.quantity >= 0 && data.quantity <= 1000000
+        && data.dosageInstructions is string && data.dosageInstructions.size() <= 400
+        && (!('mrp' in data) || data.mrp == null || ((data.mrp is number || data.mrp is int) && data.mrp >= 0 && data.mrp <= 1000000))
+        && (!('matchSource' in data) || (data.matchSource is string && data.matchSource.size() <= 80))
+        && (!('catalogId' in data) || data.catalogId == null || (data.catalogId is string && data.catalogId.size() <= 128))
+        && data.addedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNewPharmacy(data, pharmacyId) {
+      return data.keys().hasAll([
+          'pharmacyId',
+          'name',
+          'addressLine',
+          'city',
+          'state',
+          'pincode',
+          'phone',
+          'gstin',
+          'drugLicenceNo',
+          'ownerUid',
+          'ownerEmail',
+          'invoicePrefix',
+          'nextInvoiceSeq',
+          'nextCreditNoteSeq',
+          'nextReceiptSeq',
+          'financialYearStartMonth',
+          'roundOffBill',
+          'requireScheduleHDetails',
+          'invoiceBranding',
+          'subscriptionStatus',
+          'planId',
+          'paymentStatus',
+          'membershipStartAt',
+          'membershipExpiresAt',
+          'trialEndsAt',
+          'adminNotes',
+          'suspendedReason',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'pharmacyId',
+          'name',
+          'addressLine',
+          'city',
+          'state',
+          'pincode',
+          'phone',
+          'gstin',
+          'drugLicenceNo',
+          'ownerUid',
+          'ownerEmail',
+          'invoicePrefix',
+          'nextInvoiceSeq',
+          'nextCreditNoteSeq',
+          'nextReceiptSeq',
+          'financialYearStartMonth',
+          'roundOffBill',
+          'requireScheduleHDetails',
+          'invoiceBranding',
+          'subscriptionStatus',
+          'planId',
+          'paymentStatus',
+          'membershipStartAt',
+          'membershipExpiresAt',
+          'trialEndsAt',
+          'adminNotes',
+          'suspendedReason',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.pharmacyId == pharmacyId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.addressLine is string && data.addressLine.size() >= 3 && data.addressLine.size() <= 200
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 50
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 50
+        && data.pincode is string && data.pincode.matches('^[1-9][0-9]{5}$')
+        && data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15
+        && (data.gstin == null || (data.gstin is string && data.gstin.matches('^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$')))
+        && (data.drugLicenceNo == null || (data.drugLicenceNo is string && data.drugLicenceNo.size() <= 50))
+        && data.ownerUid == request.auth.uid
+        && data.createdByUid == request.auth.uid
+        && data.ownerEmail is string && data.ownerEmail == request.auth.token.email.lower()
+        && data.invoicePrefix is string && data.invoicePrefix.matches('^[A-Z]{2,6}$')
+        && data.nextInvoiceSeq == 1
+        && data.nextCreditNoteSeq == 1
+        && data.nextReceiptSeq == 1
+        && data.financialYearStartMonth == 4
+        && data.roundOffBill == false
+        && data.requireScheduleHDetails == true
+        && data.invoiceBranding is map && data.invoiceBranding.size() == 0
+        && data.subscriptionStatus == 'trial'
+        && data.planId == 'trial'
+        && data.paymentStatus == 'trial'
+        && data.adminNotes == ''
+        && data.suspendedReason == null
+        && data.membershipStartAt == request.time
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && data.trialEndsAt is timestamp
+        && data.trialEndsAt > request.time
+        && data.trialEndsAt <= request.time + duration.value(32, 'd')
+        && data.membershipExpiresAt == data.trialEndsAt;
+    }
+
+    function isValidInitialOwnerMembership(data, membershipId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'uid',
+          'email',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'uid',
+          'email',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.pharmacyId)
+        && data.uid == request.auth.uid
+        && data.id == data.pharmacyId + '_' + request.auth.uid
+        && membershipId == data.id
+        && data.email is string && data.email == request.auth.token.email.lower()
+        && data.role == 'owner'
+        && data.status == 'active'
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && (
+          (
+            !exists(/databases/$(database)/documents/pharmacies/$(data.pharmacyId))
+            && getAfter(/databases/$(database)/documents/pharmacies/$(data.pharmacyId)).data.ownerUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/pharmacies/$(data.pharmacyId)).data.createdAt == request.time
+          )
+          || isExistingPharmacyVerifiedOwner(data.pharmacyId)
+        );
+    }
+
+    function isValidClaimedStaffMembershipCreate(data, membershipId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'uid',
+          'email',
+          'role',
+          'status',
+          'invitationId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'uid',
+          'email',
+          'role',
+          'status',
+          'invitationId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.pharmacyId)
+        && isValidId(data.invitationId)
+        && data.uid == request.auth.uid
+        && data.id == data.pharmacyId + '_' + request.auth.uid
+        && membershipId == data.id
+        && ('email' in request.auth.token) && request.auth.token.email is string
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email == request.auth.token.email.lower()
+        && data.role in ['pharmacist', 'cashier']
+        && data.status == 'active'
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/invitations/$(data.invitationId))
+        && get(/databases/$(database)/documents/invitations/$(data.invitationId)).data.pharmacyId == data.pharmacyId
+        && get(/databases/$(database)/documents/invitations/$(data.invitationId)).data.email == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/invitations/$(data.invitationId)).data.status == 'pending'
+        && get(/databases/$(database)/documents/invitations/$(data.invitationId)).data.role == data.role
+        && getAfter(/databases/$(database)/documents/invitations/$(data.invitationId)).data.status == 'accepted'
+        && getAfter(/databases/$(database)/documents/invitations/$(data.invitationId)).data.acceptedByUid == request.auth.uid;
+    }
+
+    function isValidClaimedStaffMembershipReactivate(nextData, prevData) {
+      return prevData.uid == request.auth.uid
+        && prevData.pharmacyId == nextData.pharmacyId
+        && prevData.status == 'removed'
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'email',
+          'role',
+          'status',
+          'invitationId',
+          'updatedAt'
+        ])
+        && isValidId(nextData.invitationId)
+        && ('email' in request.auth.token) && request.auth.token.email is string
+        && nextData.email is string && nextData.email.size() >= 3 && nextData.email.size() <= 160
+        && nextData.email == request.auth.token.email.lower()
+        && nextData.role in ['pharmacist', 'cashier']
+        && nextData.status == 'active'
+        && nextData.updatedAt == request.time
+        && exists(/databases/$(database)/documents/invitations/$(nextData.invitationId))
+        && get(/databases/$(database)/documents/invitations/$(nextData.invitationId)).data.pharmacyId == prevData.pharmacyId
+        && get(/databases/$(database)/documents/invitations/$(nextData.invitationId)).data.email == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/invitations/$(nextData.invitationId)).data.status == 'pending'
+        && get(/databases/$(database)/documents/invitations/$(nextData.invitationId)).data.role == nextData.role
+        && getAfter(/databases/$(database)/documents/invitations/$(nextData.invitationId)).data.status == 'accepted'
+        && getAfter(/databases/$(database)/documents/invitations/$(nextData.invitationId)).data.acceptedByUid == request.auth.uid;
+    }
+
+    function isValidOwnerMembershipRoleOrRemoveUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.uid == prevData.uid
+        && prevData.status == 'active'
+        && nextData.updatedAt == request.time
+        && (
+          (
+            nextData.diff(prevData).affectedKeys().hasOnly(['role', 'updatedAt'])
+            && nextData.role in ['owner', 'pharmacist', 'cashier']
+            && !(prevData.uid == request.auth.uid && nextData.role != 'owner')
+          )
+          || (
+            nextData.diff(prevData).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && nextData.status == 'removed'
+            && prevData.uid != request.auth.uid
+          )
+        );
+    }
+
+    function isValidNewInvitation(data, invitationId) {
+      return data.keys().hasAll([
+          'id',
+          'pharmacyId',
+          'email',
+          'role',
+          'status',
+          'invitedByUid',
+          'acceptedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pharmacyId',
+          'email',
+          'role',
+          'status',
+          'invitedByUid',
+          'acceptedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == invitationId
+        && isValidId(data.pharmacyId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email == data.email.lower()
+        && data.role in ['pharmacist', 'cashier']
+        && data.status == 'pending'
+        && data.invitedByUid == request.auth.uid
+        && data.acceptedByUid == null
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidInvitationAcceptUpdate(nextData, prevData) {
+      return prevData.status == 'pending'
+        && ('email' in request.auth.token) && request.auth.token.email is string
+        && prevData.email is string && prevData.email == request.auth.token.email.lower()
+        && nextData.diff(prevData).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
+        && nextData.status == 'accepted'
+        && nextData.acceptedByUid == request.auth.uid
+        && nextData.updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/memberships/$(prevData.pharmacyId + '_' + request.auth.uid)).data.status == 'active'
+        && getAfter(/databases/$(database)/documents/memberships/$(prevData.pharmacyId + '_' + request.auth.uid)).data.uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/memberships/$(prevData.pharmacyId + '_' + request.auth.uid)).data.role == prevData.role;
+    }
+
+    function isValidInvitationRevokeUpdate(nextData, prevData) {
+      return prevData.status == 'pending'
+        && nextData.diff(prevData).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && nextData.status == 'revoked'
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidInitialSettings(data, pharmacyId) {
+      return data.keys().hasAll([
+          'pharmacyId',
+          'invoicePrefix',
+          'roundOffBill',
+          'requireScheduleHDetails',
+          'lowStockDefaultThreshold',
+          'expiryAlertDays',
+          'enableBranches',
+          'defaultBranchId',
+          'retentionNote',
+          'invoiceBranding',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'pharmacyId',
+          'invoicePrefix',
+          'roundOffBill',
+          'requireScheduleHDetails',
+          'lowStockDefaultThreshold',
+          'expiryAlertDays',
+          'enableBranches',
+          'defaultBranchId',
+          'retentionNote',
+          'invoiceBranding',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.pharmacyId == pharmacyId
+        && data.invoicePrefix is string && data.invoicePrefix.matches('^[A-Z]{2,6}$')
+        && data.roundOffBill == false
+        && data.requireScheduleHDetails == true
+        && data.lowStockDefaultThreshold == 10
+        && data.expiryAlertDays == 90
+        && data.enableBranches == false
+        && data.defaultBranchId == null
+        && data.retentionNote == ''
+        && data.invoiceBranding is map && data.invoiceBranding.size() == 0
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid
+        && (
+          (
+            !exists(/databases/$(database)/documents/pharmacies/$(pharmacyId))
+            && getAfter(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.ownerUid == request.auth.uid
+          )
+          || isOwner(pharmacyId)
+          || isExistingPharmacyVerifiedOwner(pharmacyId)
+        );
+    }
+
+    function isValidUserProfileCreate(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'emailVerified',
+          'displayName',
+          'photoURL',
+          'providerIds',
+          'activePharmacyId',
+          'activeRole',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'emailVerified',
+          'displayName',
+          'photoURL',
+          'providerIds',
+          'activePharmacyId',
+          'activeRole',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt'
+        ])
+        && data.uid == userId
+        && data.email is string
+        && data.email == request.auth.token.email.lower()
+        && data.emailVerified == true
+        && (data.displayName == null || (data.displayName is string && data.displayName.size() <= 120))
+        && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.providerIds is list
+        && data.providerIds.size() <= 10
+        && (data.providerIds.size() == 0 || (data.providerIds[0] is string && data.providerIds[0].size() <= 64))
+        && (data.activePharmacyId == null || isValidId(data.activePharmacyId))
+        && (data.activeRole == null || (data.activeRole is string && data.activeRole in ['owner']))
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && data.lastLoginAt == request.time;
+    }
+
+    function isValidUserProfileUpdate(data, prev, userId) {
+      return data.diff(prev).affectedKeys().hasOnly([
+          'emailVerified',
+          'displayName',
+          'photoURL',
+          'providerIds',
+          'activePharmacyId',
+          'activeRole',
+          'updatedAt',
+          'lastLoginAt'
+        ])
+        && data.uid == userId
+        && data.uid == prev.uid
+        && data.email == prev.email
+        && data.createdAt == prev.createdAt
+        && data.emailVerified == true
+        && (data.displayName == null || (data.displayName is string && data.displayName.size() <= 120))
+        && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.providerIds is list
+        && data.providerIds.size() <= 10
+        && (data.providerIds.size() == 0 || (data.providerIds[0] is string && data.providerIds[0].size() <= 64))
+        && (data.activePharmacyId == null || isValidId(data.activePharmacyId))
+        && (data.activeRole == null || (data.activeRole is string && data.activeRole in ['owner']))
+        && data.updatedAt == request.time
+        && data.lastLoginAt == request.time;
+    }
+
+    function isValidAdminPharmacySubscriptionUpdate(data, prev) {
+      return data.diff(prev).affectedKeys().hasOnly([
+          'subscriptionStatus',
+          'planId',
+          'paymentStatus',
+          'membershipStartAt',
+          'membershipExpiresAt',
+          'trialEndsAt',
+          'approvedByUid',
+          'approvedAt',
+          'suspendedReason',
+          'adminNotes',
+          'updatedAt'
+        ])
+        && (!('pharmacyId' in prev) || data.pharmacyId == prev.pharmacyId)
+        && data.ownerUid == prev.ownerUid
+        && (!('createdAt' in prev) || data.createdAt == prev.createdAt)
+        && (!('createdByUid' in prev) || data.createdByUid == prev.createdByUid)
+        && data.subscriptionStatus is string
+        && data.subscriptionStatus in ['pending_approval', 'trial', 'active', 'suspended', 'inactive', 'expired']
+        && data.planId is string
+        && data.planId in ['trial', 'starter', 'professional', 'enterprise']
+        && data.paymentStatus is string
+        && data.paymentStatus in ['trial', 'pending', 'paid', 'complimentary', 'overdue', 'refunded']
+        && (data.membershipStartAt == null || data.membershipStartAt is timestamp)
+        && (data.membershipExpiresAt == null || data.membershipExpiresAt is timestamp)
+        && (!('trialEndsAt' in data) || data.trialEndsAt == null || data.trialEndsAt is timestamp)
+        && (!('approvedByUid' in data) || data.approvedByUid == null || data.approvedByUid is string)
+        && (!('approvedAt' in data) || data.approvedAt == null || data.approvedAt is timestamp)
+        && (data.suspendedReason == null || (data.suspendedReason is string && data.suspendedReason.size() <= 400))
+        && data.adminNotes is string
+        && data.adminNotes.size() <= 2000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMembershipHistoryCreate(data, pharmacyId, eventId) {
+      return data.keys().hasAll([
+          'eventId',
+          'pharmacyId',
+          'action',
+          'previousStatus',
+          'newStatus',
+          'previousPlanId',
+          'newPlanId',
+          'paymentStatus',
+          'paymentAmountPaise',
+          'paymentReference',
+          'membershipStartAt',
+          'membershipExpiresAt',
+          'reason',
+          'notes',
+          'actorUid',
+          'actorEmail',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventId',
+          'pharmacyId',
+          'action',
+          'previousStatus',
+          'newStatus',
+          'previousPlanId',
+          'newPlanId',
+          'paymentStatus',
+          'paymentAmountPaise',
+          'paymentReference',
+          'membershipStartAt',
+          'membershipExpiresAt',
+          'reason',
+          'notes',
+          'actorUid',
+          'actorEmail',
+          'createdAt'
+        ])
+        && data.eventId == eventId
+        && data.pharmacyId == pharmacyId
+        && data.action is string
+        && data.action in ['activate', 'suspend', 'reactivate', 'deactivate', 'renew', 'assign_plan', 'update_notes']
+        && data.actorUid == request.auth.uid
+        && data.actorEmail is string
+        && data.actorEmail == request.auth.token.email.lower()
+        && data.createdAt == request.time;
+    }
+
+    function isValidPlatformAuditLogCreate(data, logId) {
+      return data.keys().hasAll([
+          'logId',
+          'pharmacyId',
+          'pharmacyName',
+          'action',
+          'actorUid',
+          'actorEmail',
+          'before',
+          'after',
+          'reason',
+          'notes',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId',
+          'pharmacyId',
+          'pharmacyName',
+          'action',
+          'actorUid',
+          'actorEmail',
+          'before',
+          'after',
+          'reason',
+          'notes',
+          'createdAt'
+        ])
+        && data.logId == logId
+        && isValidId(data.pharmacyId)
+        && data.pharmacyName is string && data.pharmacyName.size() >= 1 && data.pharmacyName.size() <= 160
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 64
+        && data.before is map
+        && data.after is map
+        && data.actorUid == request.auth.uid
+        && data.actorEmail is string
+        && data.actorEmail == request.auth.token.email.lower()
+        && data.createdAt == request.time;
+    }
+
+    // Rebuilt independent General Items validators (zero coupling to medicines)
+    function isValidGeneralItemPricing(data) {
+      return (
+        data.pricingStatus == 'pending_price'
+        && data.sellingPricePaise == null
+        && data.mrpPaise == null
+      ) || (
+        data.pricingStatus == 'configured'
+        && data.mrpPaise is int && data.mrpPaise > 0 && data.mrpPaise <= 100000000
+        && data.sellingPricePaise is int && data.sellingPricePaise > 0 && data.sellingPricePaise <= data.mrpPaise
+      );
+    }
+
+    function isValidNewGeneralItem(data, itemId) {
+      return data.keys().hasAll([
+          'itemId',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'name',
+          'nameLower',
+          'brand',
+          'categoryId',
+          'categoryName',
+          'sku',
+          'skuLower',
+          'barcode',
+          'unit',
+          'packSize',
+          'purchaseCostPaise',
+          'sellingPricePaise',
+          'mrpPaise',
+          'pricingStatus',
+          'currentStockQty',
+          'reorderLevel',
+          'hsnCode',
+          'taxCategory',
+          'gstPercent',
+          'trackBatchExpiry',
+          'batchNumber',
+          'expiryDate',
+          'supplierName',
+          'notes',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'name',
+          'nameLower',
+          'brand',
+          'categoryId',
+          'categoryName',
+          'sku',
+          'skuLower',
+          'barcode',
+          'unit',
+          'packSize',
+          'purchaseCostPaise',
+          'sellingPricePaise',
+          'mrpPaise',
+          'pricingStatus',
+          'currentStockQty',
+          'reorderLevel',
+          'hsnCode',
+          'taxCategory',
+          'gstPercent',
+          'trackBatchExpiry',
+          'batchNumber',
+          'expiryDate',
+          'supplierName',
+          'notes',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.itemId == itemId
+        && itemId.matches('^gi_[a-zA-Z0-9_\\-]+$')
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 64
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.nameLower is string && data.nameLower == data.name.lower()
+        && (data.brand == null || (data.brand is string && data.brand.size() <= 120))
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && (data.sku == null || (data.sku is string && data.sku.size() <= 64))
+        && (data.skuLower == null || (data.skuLower is string && data.skuLower.size() <= 64))
+        && (data.barcode == null || (data.barcode is string && data.barcode.matches('^[0-9]{8,14}$')))
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.packSize is string && data.packSize.size() >= 1 && data.packSize.size() <= 80
+        && data.purchaseCostPaise is int && data.purchaseCostPaise >= 0 && data.purchaseCostPaise <= 100000000
+        && isValidGeneralItemPricing(data)
+        && data.currentStockQty is int && data.currentStockQty >= 0 && data.currentStockQty <= 1000000
+        && data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 1000000
+        && (data.hsnCode == null || (data.hsnCode is string && data.hsnCode.matches('^[0-9]{4,8}$')))
+        && data.taxCategory is string && data.taxCategory in ['taxable', 'exempt', 'nil_rated', 'non_gst']
+        && data.gstPercent is int && data.gstPercent in [0, 5, 12, 18]
+        && (data.taxCategory == 'taxable' || data.gstPercent == 0)
+        && data.trackBatchExpiry is bool
+        && (data.batchNumber == null || (data.batchNumber is string && data.batchNumber.size() <= 64))
+        && (data.expiryDate == null || (data.expiryDate is string && data.expiryDate.size() <= 32))
+        && (data.supplierName == null || (data.supplierName is string && data.supplierName.size() <= 160))
+        && (data.notes == null || (data.notes is string && data.notes.size() <= 400))
+        && data.status == 'active'
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidGeneralItemOwnerUpdate(nextData, prevData) {
+      return nextData.itemId == prevData.itemId
+        && nextData.idempotencyKey == prevData.idempotencyKey
+        && nextData.pharmacyId == prevData.pharmacyId
+        && nextData.branchId == prevData.branchId
+        && nextData.createdByUid == prevData.createdByUid
+        && nextData.createdAt == prevData.createdAt
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'name',
+          'nameLower',
+          'brand',
+          'categoryId',
+          'categoryName',
+          'sku',
+          'skuLower',
+          'barcode',
+          'unit',
+          'packSize',
+          'purchaseCostPaise',
+          'sellingPricePaise',
+          'mrpPaise',
+          'pricingStatus',
+          'reorderLevel',
+          'hsnCode',
+          'taxCategory',
+          'gstPercent',
+          'trackBatchExpiry',
+          'batchNumber',
+          'expiryDate',
+          'supplierName',
+          'notes',
+          'status',
+          'updatedAt'
+        ])
+        && nextData.name is string && nextData.name.size() >= 2 && nextData.name.size() <= 160
+        && nextData.nameLower == nextData.name.lower()
+        && (nextData.brand == null || (nextData.brand is string && nextData.brand.size() <= 120))
+        && nextData.categoryId is string && nextData.categoryId.size() >= 1 && nextData.categoryId.size() <= 64
+        && nextData.categoryName is string && nextData.categoryName.size() >= 1 && nextData.categoryName.size() <= 80
+        && (nextData.sku == null || (nextData.sku is string && nextData.sku.size() <= 64))
+        && (nextData.skuLower == null || (nextData.skuLower is string && nextData.skuLower.size() <= 64))
+        && (nextData.barcode == null || (nextData.barcode is string && nextData.barcode.matches('^[0-9]{8,14}$')))
+        && nextData.unit is string && nextData.unit.size() >= 1 && nextData.unit.size() <= 30
+        && nextData.packSize is string && nextData.packSize.size() >= 1 && nextData.packSize.size() <= 80
+        && nextData.purchaseCostPaise is int && nextData.purchaseCostPaise >= 0 && nextData.purchaseCostPaise <= 100000000
+        && isValidGeneralItemPricing(nextData)
+        && nextData.reorderLevel is int && nextData.reorderLevel >= 0 && nextData.reorderLevel <= 1000000
+        && (nextData.hsnCode == null || (nextData.hsnCode is string && nextData.hsnCode.matches('^[0-9]{4,8}$')))
+        && nextData.taxCategory is string && nextData.taxCategory in ['taxable', 'exempt', 'nil_rated', 'non_gst']
+        && nextData.gstPercent is int && nextData.gstPercent in [0, 5, 12, 18]
+        && (nextData.taxCategory == 'taxable' || nextData.gstPercent == 0)
+        && nextData.trackBatchExpiry is bool
+        && (nextData.batchNumber == null || (nextData.batchNumber is string && nextData.batchNumber.size() <= 64))
+        && (nextData.expiryDate == null || (nextData.expiryDate is string && nextData.expiryDate.size() <= 32))
+        && (nextData.supplierName == null || (nextData.supplierName is string && nextData.supplierName.size() <= 160))
+        && (nextData.notes == null || (nextData.notes is string && nextData.notes.size() <= 400))
+        && nextData.status in ['active', 'archived']
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidGeneralItemStockUpdate(nextData, prevData) {
+      return nextData.itemId == prevData.itemId
+        && nextData.pharmacyId == prevData.pharmacyId
+        && nextData.createdByUid == prevData.createdByUid
+        && nextData.createdAt == prevData.createdAt
+        && nextData.diff(prevData).affectedKeys().hasOnly(['currentStockQty', 'batchNumber', 'expiryDate', 'updatedAt'])
+        && nextData.currentStockQty is int && nextData.currentStockQty >= 0 && nextData.currentStockQty <= 1000000
+        && (nextData.batchNumber == null || (nextData.batchNumber is string && nextData.batchNumber.size() <= 64))
+        && (nextData.expiryDate == null || (nextData.expiryDate is string && nextData.expiryDate.size() <= 32))
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidGeneralItemSaleStockUpdate(nextData, prevData) {
+      return nextData.itemId == prevData.itemId
+        && nextData.pharmacyId == prevData.pharmacyId
+        && nextData.createdByUid == prevData.createdByUid
+        && nextData.createdAt == prevData.createdAt
+        && nextData.diff(prevData).affectedKeys().hasOnly(['currentStockQty', 'updatedAt'])
+        && nextData.currentStockQty is int && nextData.currentStockQty >= 0 && nextData.currentStockQty <= 1000000
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNewGeneralItemMovement(data, movementId) {
+      return data.keys().hasAll([
+          'movementId',
+          'pharmacyId',
+          'branchId',
+          'itemId',
+          'itemNameSnapshot',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'movementId',
+          'pharmacyId',
+          'branchId',
+          'itemId',
+          'itemNameSnapshot',
+          'type',
+          'quantityDelta',
+          'balanceAfter',
+          'referenceId',
+          'reason',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.movementId == movementId
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && isValidId(data.itemId)
+        && data.itemNameSnapshot is string && data.itemNameSnapshot.size() <= 160
+        && data.type is string && data.type in ['opening', 'restock', 'adjustment', 'sale_out', 'sale_cancel_in', 'sales_return_in']
+        && data.quantityDelta is int && data.quantityDelta != 0 && data.quantityDelta >= -1000000 && data.quantityDelta <= 1000000
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 1000000
+        && (data.referenceId == null || isValidId(data.referenceId))
+        && data.reason is string && data.reason.size() <= 240
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewGeneralItemReturn(data, returnId) {
+      return data.keys().hasAll([
+          'returnId',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'saleId',
+          'reason',
+          'refundMode',
+          'totalPaise',
+          'lines',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'returnId',
+          'idempotencyKey',
+          'pharmacyId',
+          'branchId',
+          'saleId',
+          'reason',
+          'refundMode',
+          'totalPaise',
+          'lines',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.returnId == returnId
+        && returnId.matches('^gir_[a-zA-Z0-9_\\-]+$')
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 64
+        && isValidId(data.pharmacyId)
+        && (data.branchId == null || isValidId(data.branchId))
+        && (data.saleId == null || isValidId(data.saleId))
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 240
+        && data.refundMode is string && data.refundMode in ['cash', 'upi', 'card', 'credit_adjustment']
+        && data.totalPaise is int && data.totalPaise >= 0 && data.totalPaise <= 1000000000
+        && data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 100 && data.lines[0] is map
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    // Boot connection check
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admins collection (read own marker only, no client writes)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId;
+      allow list, write: if false;
+    }
+
+    // Verified User Arrival Directory (self-owned create/update, Platform Super Admin readable)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && request.auth.uid == userId
+        && isValidUserProfileCreate(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && request.auth.uid == userId
+        && isValidUserProfileUpdate(incoming(), existing(), userId);
+      allow delete: if false;
+    }
+
+    // Deprecated legacy catalog locked down (authoritative catalogue is server-mediated medicineCatalogue)
+    match /medicine_catalog/{catalogId} {
+      allow read, write: if false;
+    }
+
+    // User Saved Medicines Cabinet (strictly isolated per authenticated user)
+    match /user_medicines/{medicineId} {
+      allow get: if isSignedIn() && isValidId(medicineId) && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(medicineId)
+        && isValidUserMedicine(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().addedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(medicineId)
+        && isValidUserMedicine(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().addedAt == existing().addedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'medicineName',
+          'genericSalt',
+          'strength',
+          'dosageForm',
+          'manufacturer',
+          'barcode',
+          'batchNumber',
+          'expiryDate',
+          'quantity',
+          'dosageInstructions',
+          'mrp',
+          'matchSource',
+          'catalogId',
+          'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(medicineId) && existing().userId == request.auth.uid;
+    }
+
+    // Existing Pharmacy Tenant Collections (preserved intact)
+    match /pharmacies/{pharmacyId} {
+      allow get: if isValidId(pharmacyId) && (isMember(pharmacyId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow create: if isSignedIn()
+        && isValidId(pharmacyId)
+        && isValidNewPharmacy(incoming(), pharmacyId)
+        && getAfter(/databases/$(database)/documents/memberships/$(pharmacyId + '_' + request.auth.uid)).data.role == 'owner'
+        && getAfter(/databases/$(database)/documents/memberships/$(pharmacyId + '_' + request.auth.uid)).data.uid == request.auth.uid;
+      allow update: if isValidId(pharmacyId) && (
+        (isPlatformAdmin() && isValidAdminPharmacySubscriptionUpdate(incoming(), existing()))
+        || (isMember(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyInvoiceSeqBump(incoming(), existing()))
+        || (isOwner(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyReceiptSeqBump(incoming(), existing()))
+        || (isOwner(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyReturnSeqBump(incoming(), existing()))
+      );
+      allow delete: if false;
+
+      match /summary/{summaryId} {
+        allow read: if isMember(pharmacyId) || isPlatformAdmin();
+        allow write: if false;
+      }
+
+      match /membershipHistory/{eventId} {
+        allow get: if isValidId(pharmacyId) && isValidId(eventId) && (isOwner(pharmacyId) || isPlatformAdmin());
+        allow list: if isValidId(pharmacyId) && (isOwner(pharmacyId) || isPlatformAdmin());
+        allow create: if isValidId(pharmacyId)
+          && isValidId(eventId)
+          && isPlatformAdmin()
+          && isValidMembershipHistoryCreate(incoming(), pharmacyId, eventId);
+        allow update, delete: if false;
+      }
+    }
+
+    // Immutable platform-level audit trail (Platform Super Admin readable & writable via validated actions)
+    match /platformAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isPlatformAdmin();
+      allow list: if isPlatformAdmin();
+      allow create: if isValidId(logId)
+        && isPlatformAdmin()
+        && isValidPlatformAuditLogCreate(incoming(), logId);
+      allow update, delete: if false;
+    }
+
+    match /memberships/{membershipId} {
+      // Allow self-read so revoked/legacy non-owner accounts can be shown the Access Revoked screen.
+      allow get: if isValidId(membershipId) && isSignedIn() && (
+        (resource == null && membershipId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+        (resource != null && (
+          resource.data.uid == request.auth.uid ||
+          isOwner(resource.data.pharmacyId) ||
+          isPlatformAdmin()
+        ))
+      );
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow list: if isSignedIn() && isOwner(resource.data.pharmacyId);
+      allow list: if isPlatformAdmin();
+      // Strictly two-role system: client membership creation is restricted exclusively to the verified owner.
+      allow create: if isSignedIn()
+        && isValidId(membershipId)
+        && isValidInitialOwnerMembership(incoming(), membershipId);
+      allow update, delete: if false;
+    }
+
+    // Historical read-only audit collection: staff invitations are permanently disabled.
+    match /invitations/{invitationId} {
+      allow get: if isValidId(invitationId)
+        && isSignedIn()
+        && (isPlatformAdmin() || isOwner(resource.data.pharmacyId));
+      allow list: if isSignedIn()
+        && (isPlatformAdmin() || isOwner(resource.data.pharmacyId));
+      allow create, update, delete: if false;
+    }
+
+    match /products/{productId} {
+      allow read: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isValidNewProduct(incoming(), productId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && (!('sellingPricePaise' in incoming()) && isOwnerOrPharmacist(incoming().pharmacyId) || isOwner(incoming().pharmacyId));
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isOwner(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && (
+          isValidProductPriceUpdate(incoming(), existing())
+          || isValidProductPackagingUpdate(incoming(), existing())
+        );
+      allow delete: if false;
+    }
+
+    match /productBarcodes/{barcodeDocId} {
+      allow read: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(barcodeDocId)
+        && isValidNewProductBarcode(incoming(), barcodeDocId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && exists(/databases/$(database)/documents/memberships/$(incoming().pharmacyId + '_' + request.auth.uid))
+        && canCreateBarcodeForMedicineData(
+          getMembership(incoming().pharmacyId),
+          getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data,
+          incoming().pharmacyId
+        );
+      allow update, delete: if false;
+    }
+
+    match /batches/{batchId} {
+      allow read: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(batchId)
+        && isValidNewBatch(incoming(), batchId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isBranchValidForPharmacySettings(incoming().pharmacyId, getDocBranchId(incoming()))
+        && exists(/databases/$(database)/documents/memberships/$(incoming().pharmacyId + '_' + request.auth.uid))
+        && canCreateBatchForMedicineData(
+          getMembership(incoming().pharmacyId),
+          getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data,
+          incoming().pharmacyId
+        );
+      allow update: if isSignedIn()
+        && isValidId(batchId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && (
+          (isOwner(existing().pharmacyId) && isValidBatchPriceUpdate(incoming(), existing()))
+          || (isOwner(existing().pharmacyId) && isValidBatchPurchaseReturnDeduction(incoming(), existing()))
+          || (isOwner(existing().pharmacyId) && isValidBatchSalesReturnInspectionUpdate(incoming(), existing()))
+          || (isOwner(existing().pharmacyId) && isValidBatchAdjustmentUpdate(incoming(), existing()))
+          || (isOwner(existing().pharmacyId) && isValidBatchSaleCancelRestore(incoming(), existing()))
+          || (isMember(existing().pharmacyId) && isValidBatchSaleDeduction(incoming(), existing()))
+        );
+      allow delete: if false;
+    }
+
+    // Rebuilt independent General Items collections
+    match /generalItems/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn() && (
+        (resource == null && itemId.matches('^gi_[a-zA-Z0-9_\\-]+$'))
+        || (resource != null && isMember(resource.data.pharmacyId))
+      );
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidNewGeneralItem(incoming(), itemId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isBranchValidForPharmacySettings(incoming().pharmacyId, incoming().branchId)
+        && exists(/databases/$(database)/documents/memberships/$(incoming().pharmacyId + '_' + request.auth.uid))
+        && isActiveBranchMemberData(getMembership(incoming().pharmacyId), incoming().branchId)
+        && (
+          incoming().pricingStatus == 'pending_price'
+          || isActiveOwnerMembershipData(getMembership(incoming().pharmacyId))
+        );
+      allow update: if isSignedIn()
+        && isValidId(itemId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && (
+          (isOwner(existing().pharmacyId) && isValidGeneralItemOwnerUpdate(incoming(), existing()))
+          || (isOwnerOrPharmacist(existing().pharmacyId) && isValidGeneralItemStockUpdate(incoming(), existing()))
+          || (isMember(existing().pharmacyId) && isValidGeneralItemSaleStockUpdate(incoming(), existing()))
+        );
+      allow delete: if false;
+    }
+
+    match /generalItemMovements/{movementId} {
+      allow get: if isValidId(movementId) && isSignedIn() && isMember(resource.data.pharmacyId);
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(movementId)
+        && isValidNewGeneralItemMovement(incoming(), movementId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && (
+          (incoming().type in ['sale_out', 'sales_return_in'] && isMember(incoming().pharmacyId))
+          || (incoming().type in ['opening', 'restock', 'adjustment'] && isOwnerOrPharmacist(incoming().pharmacyId))
+          || (
+            incoming().type == 'sale_cancel_in'
+            && isOwner(incoming().pharmacyId)
+            && incoming().referenceId != null
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.status == 'cancelled'
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.cancelledByUid == request.auth.uid
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /generalItemReturns/{returnId} {
+      allow get: if isValidId(returnId) && isSignedIn() && (
+        (resource == null && returnId.matches('^gir_[a-zA-Z0-9_\\-]+$'))
+        || (resource != null && isMember(resource.data.pharmacyId))
+      );
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(returnId)
+        && isValidNewGeneralItemReturn(incoming(), returnId)
+        && isMember(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId);
+      allow update, delete: if false;
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow write: if false;
+    }
+
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && isSignedIn() && (
+        (resource == null && saleId.matches('^[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]{8,128}$'))
+        || (resource != null && isMember(resource.data.pharmacyId))
+      );
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(saleId)
+        && isValidNewSale(incoming(), saleId)
+        && isMember(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && (incoming().discountPaise == 0 || isOwner(incoming().pharmacyId));
+      allow update: if isSignedIn()
+        && isValidId(saleId)
+        && isOwner(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && (
+          isValidSaleCreditSettlementUpdate(incoming(), existing())
+          || isValidSaleReturnCreditUpdate(incoming(), existing())
+          || isValidSaleCancelUpdate(incoming(), existing())
+        );
+      allow delete: if false;
+    }
+
+    match /stockMovements/{movementId} {
+      allow read: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(movementId)
+        && (
+          (
+            isValidNewStockMovement(incoming(), movementId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+            && isBranchValidForPharmacySettings(incoming().pharmacyId, getDocBranchId(incoming()))
+            && isBatchMovementConsistentData(
+              getAfter(/databases/$(database)/documents/batches/$(incoming().batchId)).data,
+              incoming()
+            )
+            && exists(/databases/$(database)/documents/memberships/$(incoming().pharmacyId + '_' + request.auth.uid))
+            && incoming().type == 'purchase_in'
+            && isActiveOwnerMembershipData(getMembership(incoming().pharmacyId))
+          )
+          || (
+            isValidNewSaleOutMovement(incoming(), movementId)
+            && isMember(incoming().pharmacyId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.createdByUid == request.auth.uid
+          )
+          || (
+            isValidNewPurchaseReturnOutMovement(incoming(), movementId)
+            && isOwner(incoming().pharmacyId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.createdByUid == request.auth.uid
+          )
+          || (
+            isValidNewSalesReturnInMovement(incoming(), movementId)
+            && isOwner(incoming().pharmacyId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.inspectionStatus == 'inspected'
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.inspectedByUid == request.auth.uid
+          )
+          || (
+            isValidNewAdjustmentStockMovement(incoming(), movementId)
+            && isOwner(incoming().pharmacyId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+            && isBranchValidForPharmacySettings(incoming().pharmacyId, incoming().branchId)
+            && getAfter(/databases/$(database)/documents/inventoryAdjustments/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/inventoryAdjustments/$(incoming().referenceId)).data.movementId == movementId
+          )
+          || (
+            isValidNewSaleCancelInMovement(incoming(), movementId)
+            && isOwner(incoming().pharmacyId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.status == 'cancelled'
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.cancelledByUid == request.auth.uid
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /inventoryAdjustments/{adjustmentId} {
+      allow get: if isValidId(adjustmentId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow create: if isValidId(adjustmentId)
+        && isValidNewInventoryAdjustment(incoming(), adjustmentId)
+        && isOwner(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isBranchValidForPharmacySettings(incoming().pharmacyId, incoming().branchId)
+        && getAfter(/databases/$(database)/documents/stockAdjustmentRequests/$(incoming().requestId)).data.pharmacyId == incoming().pharmacyId
+        && getAfter(/databases/$(database)/documents/stockAdjustmentRequests/$(incoming().requestId)).data.approvedAdjustmentId == adjustmentId;
+      allow update, delete: if false;
+    }
+
+    match /stockAdjustmentRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        (resource == null && requestId.matches('^[a-zA-Z0-9_\\-]+_adjreq_[a-zA-Z0-9_\\-]+$'))
+        || (resource != null && isOwner(resource.data.pharmacyId))
+      );
+      allow list: if isSignedIn() && isOwner(resource.data.pharmacyId);
+      allow create: if isValidId(requestId)
+        && isValidNewStockAdjustmentRequest(incoming(), requestId)
+        && isOwner(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isBranchValidForPharmacySettings(incoming().pharmacyId, incoming().branchId)
+        && getAfter(/databases/$(database)/documents/batches/$(incoming().batchId)).data.pharmacyId == incoming().pharmacyId;
+      allow update: if isValidId(requestId)
+        && isOwner(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && (existing().branchId == null || isBranchValidForPharmacySettings(existing().pharmacyId, existing().branchId))
+        && (
+          (
+            isValidApproveStockAdjustmentRequest(incoming(), existing())
+            && getAfter(/databases/$(database)/documents/inventoryAdjustments/$(incoming().approvedAdjustmentId)).data.requestId == existing().requestId
+          )
+          || isValidRejectStockAdjustmentRequest(incoming(), existing())
+        );
+      allow delete: if false;
+    }
+
+    match /stockTransfers/{transferId} {
+      allow get: if isValidId(transferId) && isSignedIn() && isMember(resource.data.pharmacyId);
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isSignedIn() && isOwner(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && (
+          (
+            isValidNewAuditLog(incoming())
+            && (
+              (
+                incoming().action != 'complete_sale'
+                && isOwner(incoming().pharmacyId)
+              )
+              || (
+                incoming().action == 'complete_sale'
+                && incoming().entityType == 'sale'
+                && isMember(incoming().pharmacyId)
+                && isOperationalPharmacy(incoming().pharmacyId)
+                && getAfter(/databases/$(database)/documents/sales/$(incoming().entityId)).data.pharmacyId == incoming().pharmacyId
+                && getAfter(/databases/$(database)/documents/sales/$(incoming().entityId)).data.createdByUid == request.auth.uid
+              )
+            )
+          )
+          || (
+            isValidNewScanAuditLog(incoming())
+            && isMember(incoming().pharmacyId)
+            && isOperationalPharmacy(incoming().pharmacyId)
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && isSignedIn() && (isMember(resource.data.pharmacyId) || isPlatformAdmin());
+      allow list: if (isSignedIn() && isMember(resource.data.pharmacyId)) || isPlatformAdmin();
+      allow write: if false;
+    }
+
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isSignedIn() && (resource == null || isMember(resource.data.pharmacyId));
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isValidId(customerId)
+        && isSignedIn()
+        && isValidNewCustomer(incoming(), customerId)
+        && isMember(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId);
+      allow update: if isValidId(customerId)
+        && isSignedIn()
+        && isMember(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && (
+          isValidCustomerSaleUpdate(incoming(), existing())
+          || isValidCustomerProfileUpdate(incoming(), existing())
+          || (isOwner(existing().pharmacyId) && isValidCustomerPaymentUpdate(incoming(), existing()))
+          || (isOwner(existing().pharmacyId) && isValidCustomerReturnCreditUpdate(incoming(), existing()))
+          || (isOwner(existing().pharmacyId) && isValidCustomerSaleCancelUpdate(incoming(), existing()))
+        );
+      allow delete: if false;
+    }
+
+    match /customerLedger/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && isMember(resource.data.pharmacyId);
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && isMember(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && (
+          (
+            isValidNewSaleCreditLedgerEntry(incoming(), entryId)
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.createdByUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.creditDuePaise == incoming().amountDeltaPaise
+          )
+          || (
+            isOwner(incoming().pharmacyId)
+            && isValidNewCustomerPaymentLedgerEntry(incoming(), entryId)
+            && getAfter(/databases/$(database)/documents/customerPayments/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/customerPayments/$(incoming().referenceId)).data.createdByUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/customerPayments/$(incoming().referenceId)).data.amountPaise == (0 - incoming().amountDeltaPaise)
+          )
+          || (
+            isOwner(incoming().pharmacyId)
+            && isValidNewCustomerReturnLedgerEntry(incoming(), entryId)
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.createdByUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.totalPaise == (0 - incoming().amountDeltaPaise)
+          )
+          || (
+            isOwner(incoming().pharmacyId)
+            && isValidNewSaleCancelReversalLedgerEntry(incoming(), entryId)
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.status == 'cancelled'
+            && getAfter(/databases/$(database)/documents/sales/$(incoming().referenceId)).data.cancelledByUid == request.auth.uid
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /heldBills/{billId} {
+      allow get: if isValidId(billId) && isSignedIn() && isMember(resource.data.pharmacyId);
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow write: if false;
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow update: if isValidId(supplierId)
+        && isSignedIn()
+        && isOwner(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && isValidSupplierReturnUpdate(incoming(), existing());
+      allow create, delete: if false;
+    }
+
+    match /supplierLedger/{entryId} {
+      allow get: if isValidId(entryId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow create: if isValidId(entryId)
+        && isSignedIn()
+        && isOwner(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isValidNewSupplierDebitNoteLedgerEntry(incoming(), entryId)
+        && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.pharmacyId == incoming().pharmacyId
+        && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.createdByUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/returns/$(incoming().referenceId)).data.totalPaise == (0 - incoming().amountDeltaPaise);
+      allow update, delete: if false;
+    }
+
+    match /customerPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (
+        (resource == null && paymentId.matches('^[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]{8,128}$'))
+        || (resource != null && isMember(resource.data.pharmacyId))
+      );
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(paymentId)
+        && isOwner(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isValidNewCustomerPayment(incoming(), paymentId)
+        && get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.pharmacyId == incoming().pharmacyId
+        && getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.creditBalancePaise
+          == (get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.creditBalancePaise - incoming().amountPaise);
+      allow update, delete: if false;
+    }
+
+    match /supplierPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow write: if false;
+    }
+
+    match /returns/{returnId} {
+      allow get: if isValidId(returnId) && isSignedIn() && (
+        (resource == null && returnId.matches('^[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]{8,128}$'))
+        || (resource != null && isMember(resource.data.pharmacyId))
+      );
+      allow list: if isSignedIn() && isMember(resource.data.pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(returnId)
+        && isOwner(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isValidNewReturn(incoming(), returnId)
+        && (
+          !(incoming().type == 'sales_return' && incoming().refundMode == 'credit_adjustment')
+          || (
+            incoming().customerId != null
+            && get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.pharmacyId == incoming().pharmacyId
+            && (
+              incoming().totalPaise == 0
+              || getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.creditBalancePaise
+                == (get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.creditBalancePaise - incoming().totalPaise)
+            )
+          )
+        )
+        && (
+          !(incoming().type == 'purchase_return' && incoming().refundMode == 'credit_adjustment' && incoming().supplierId != null)
+          || (
+            get(/databases/$(database)/documents/suppliers/$(incoming().supplierId)).data.pharmacyId == incoming().pharmacyId
+            && (
+              incoming().totalPaise == 0
+              || getAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId)).data.payableBalancePaise
+                == (get(/databases/$(database)/documents/suppliers/$(incoming().supplierId)).data.payableBalancePaise - incoming().totalPaise)
+            )
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(returnId)
+        && isOwner(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && isValidSalesReturnInspectionUpdate(incoming(), existing());
+      allow delete: if false;
+    }
+
+    match /settings/{pharmacyId} {
+      allow get: if isValidId(pharmacyId) && isSignedIn() && isMember(pharmacyId);
+      allow create: if isSignedIn()
+        && isValidId(pharmacyId)
+        && isValidInitialSettings(incoming(), pharmacyId);
+      allow update: if isSignedIn()
+        && isValidId(pharmacyId)
+        && isOwner(pharmacyId)
+        && isOperationalPharmacy(pharmacyId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['generalItemCategories', 'updatedAt', 'updatedByUid'])
+        && incoming().generalItemCategories is list
+        && incoming().generalItemCategories.size() >= 1
+        && incoming().generalItemCategories.size() <= 50
+        && incoming().updatedAt == request.time
+        && incoming().updatedByUid == request.auth.uid;
+      allow list, delete: if false;
+    }
+
+    match /operatingExpenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow write: if false;
+    }
+
+    match /barcodeCache/{barcode} {
+      allow read, write: if false;
+    }
+
+    match /aiUsage/{usageId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{limitKey} {
+      allow read, write: if false;
+    }
+
+    match /shareTokens/{token} {
+      allow read, write: if false;
+    }
+
+    match /medicineCatalogue/{catalogueId} {
+      allow read, write: if false;
+    }
+
+    match /idempotencyKeys/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /pharmacyCatalogueLinks/{linkId} {
+      allow read, write: if false;
+    }
+
+    match /_diagnostics/{docId} {
+      allow read, write: if false;
+    }
+  }
+}
