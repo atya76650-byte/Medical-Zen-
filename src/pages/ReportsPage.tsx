@@ -43,6 +43,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useI18n } from '../i18n/index.tsx';
+import { areCollectionsReady, hasFailedCollection } from '../domain/syncLifecycle.ts';
 
 type ReportWorkspaceTab =
   | 'dashboard'
@@ -79,7 +80,39 @@ export const ReportsPage: React.FC = () => {
     generalCategories,
     recordOperatingExpense,
     voidOperatingExpense,
+    syncError,
+    dataLoading,
+    collectionStates,
+    isDemoMode,
+    retrySync,
   } = usePharmacy();
+
+  const reportRequiredCollections = useMemo(
+    () => [
+      'products',
+      'batches',
+      'generalItems',
+      'generalItemMovements',
+      'sales',
+      'purchases',
+      'suppliers',
+      'supplierPayments',
+      'customers',
+      'customerPayments',
+      'customerLedger',
+      'returns',
+      'stockMovements',
+      'inventoryAdjustments',
+      'operatingExpenses',
+      'auditLogs',
+    ],
+    []
+  );
+  const reportsFailed =
+    !isDemoMode &&
+    (Boolean(syncError) || hasFailedCollection(collectionStates, reportRequiredCollections));
+  const reportsReady =
+    isDemoMode || (!reportsFailed && !dataLoading && areCollectionsReady(collectionStates, reportRequiredCollections));
 
   const allProducts = useMemo(
     () => [...products, ...generalItems.map(generalItemToProductView)],
@@ -447,26 +480,45 @@ export const ReportsPage: React.FC = () => {
             <span>{t('reports.title')}</span>
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Asia/Kolkata (IST) business-day accounting · Reconciled to Cloud Firestore source ledgers
+            Asia/Kolkata (IST) business-day accounting ·{' '}
+            {reportsFailed
+              ? 'Live sync incomplete — totals temporarily unavailable'
+              : !reportsReady
+                ? 'Loading pharmacy ledgers…'
+                : reconciliation.pass
+                  ? 'Stock ledger verified'
+                  : 'Stock discrepancy detected — review before filing'}
           </p>
         </div>
 
         <div
           className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
-            reconciliation.pass
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-800'
+            reportsFailed
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : !reportsReady
+                ? 'bg-slate-100 border-slate-200 text-slate-700'
+                : reconciliation.pass
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-red-800'
           }`}
         >
-          {reconciliation.pass ? (
+          {reportsFailed ? (
+            <ShieldAlert className="w-4 h-4 text-rose-600" />
+          ) : !reportsReady ? (
+            <ClipboardList className="w-4 h-4 text-slate-500" />
+          ) : reconciliation.pass ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           ) : (
             <ShieldAlert className="w-4 h-4 text-red-600" />
           )}
           <span>
-            {reconciliation.pass
-              ? `Stock Ledger Reconciled (${reconciliation.checkedBatchCount} batches)`
-              : `${reconciliation.mismatches.length} Stock Mismatch(es)`}
+            {reportsFailed
+              ? 'Sync Failed — Reconciliation Unavailable'
+              : !reportsReady
+                ? 'Loading Ledger Data…'
+                : reconciliation.pass
+                  ? `Stock Ledger Reconciled (${reconciliation.checkedBatchCount} batches)`
+                  : `${reconciliation.mismatches.length} Stock Mismatch(es)`}
           </span>
         </div>
       </div>
@@ -624,6 +676,27 @@ export const ReportsPage: React.FC = () => {
       </div>
 
       {/* Active Workspace */}
+      {reportsFailed ? (
+        <div
+          role="alert"
+          className="bg-white border border-rose-200 rounded-2xl p-8 text-center space-y-3"
+        >
+          <ShieldAlert className="w-8 h-8 text-rose-600 mx-auto" />
+          <h2 className="text-base font-bold text-slate-900">Reports Unavailable</h2>
+          <p className="text-xs text-slate-600 max-w-md mx-auto">
+            {syncError?.message ||
+              'One or more required ledgers failed to load. Zero revenue and empty report totals are hidden until synchronization succeeds.'}
+          </p>
+          <button
+            type="button"
+            onClick={retrySync}
+            className="px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+          >
+            Retry Sync
+          </button>
+        </div>
+      ) : (
+        <>
       {activeTab === 'dashboard' && (
         <BusinessDashboardPanel
           pharmacy={currentPharmacy}
@@ -720,6 +793,8 @@ export const ReportsPage: React.FC = () => {
           auditLogsInRange={auditLogsInRange}
           onDownloadCsv={handleDownloadCsv}
         />
+      )}
+        </>
       )}
     </div>
   );

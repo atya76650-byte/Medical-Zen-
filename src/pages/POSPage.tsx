@@ -1550,7 +1550,13 @@ export const POSPage: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`Delete held bill ${hb.label}`}
-                    onClick={() => void deleteHeldBill(hb.heldBillId)}
+                    onClick={async () => {
+                      try {
+                        await deleteHeldBill(hb.heldBillId);
+                      } catch (err: any) {
+                        setErrorMessage(err?.message || 'Failed to delete held bill');
+                      }
+                    }}
                     className="p-2.5 text-red-600 hover:bg-red-50 border border-red-200 rounded-xl min-h-[44px] min-w-[44px] flex items-center justify-center"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -2018,8 +2024,16 @@ export const POSPage: React.FC = () => {
               <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center space-y-3">
                 <p className="text-sm font-semibold text-slate-700">
                   {searchQuery
-                    ? t('pos.noMatchingMedicines', { query: searchQuery })
-                    : t('pos.noCatalogStock')}
+                    ? productTypeFilter === 'general'
+                      ? t('pos.noMatchingGeneral', { query: searchQuery })
+                      : productTypeFilter === 'all'
+                        ? t('pos.noMatchingAll', { query: searchQuery })
+                        : t('pos.noMatchingMedicines', { query: searchQuery })
+                    : productTypeFilter === 'general'
+                      ? t('pos.noGeneralStock')
+                      : productTypeFilter === 'all'
+                        ? t('pos.noAllStock')
+                        : t('pos.noCatalogStock')}
                 </p>
                 {searchQuery && (
                   <button

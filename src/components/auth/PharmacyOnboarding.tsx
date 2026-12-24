@@ -33,8 +33,8 @@ export const PharmacyOnboarding: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [createdRedirecting, setCreatedRedirecting] = useState(false);
+  const [importExisting, setImportExisting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [errorMeta, setErrorMeta] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const requestIdRef = useRef<string | null>(null);
 
@@ -52,7 +52,6 @@ export const PharmacyOnboarding: React.FC = () => {
     e.preventDefault();
     if (submittingRef.current || createdRedirecting) return;
     setError(null);
-    setErrorMeta(null);
 
     const cleanName = name.trim();
     const cleanOwnerName = ownerName.trim();
@@ -66,43 +65,43 @@ export const PharmacyOnboarding: React.FC = () => {
     const cleanPrefix = invoicePrefix.trim().toUpperCase();
 
     if (cleanName.length < 2 || cleanName.length > 100) {
-      setError('Enter a valid pharmacy name (2 to 100 characters).');
+      setError(t('onboarding.errName'));
       return;
     }
     if (cleanOwnerName.length < 2 || cleanOwnerName.length > 120) {
-      setError('Enter a valid owner name (2 to 120 characters).');
+      setError(t('onboarding.errOwner'));
       return;
     }
     if (cleanAddress.length < 3 || cleanAddress.length > 200) {
-      setError('Enter a valid business address (3 to 200 characters).');
+      setError(t('onboarding.errAddress'));
       return;
     }
     if (cleanCity.length < 2 || cleanCity.length > 50) {
-      setError('Enter a valid city name (2 to 50 characters).');
+      setError(t('onboarding.errCity'));
       return;
     }
     if (cleanState.length < 2 || cleanState.length > 50) {
-      setError('Enter a valid state name (2 to 50 characters).');
+      setError(t('onboarding.errState'));
       return;
     }
     if (!isValidPincode(cleanPincode)) {
-      setError('Enter a valid 6-digit Indian PIN code.');
+      setError(t('onboarding.errPincode'));
       return;
     }
     if (cleanPhone.length < 10 || cleanPhone.length > 15) {
-      setError('Enter a valid mobile number (10 to 15 digits).');
+      setError(t('onboarding.errPhone'));
       return;
     }
     if (cleanGstin && !isValidGstin(cleanGstin)) {
-      setError('GSTIN must be a valid 15-character format or left blank.');
+      setError(t('onboarding.errGstin'));
       return;
     }
     if (cleanDl.length > 50) {
-      setError('Drug Licence No. must be 50 characters or fewer.');
+      setError(t('onboarding.errDl'));
       return;
     }
     if (!/^[A-Z]{2,6}$/.test(cleanPrefix)) {
-      setError('Invoice prefix must be 2 to 6 uppercase letters (e.g., MZ).');
+      setError(t('onboarding.errPrefix'));
       return;
     }
 
@@ -141,15 +140,22 @@ export const PharmacyOnboarding: React.FC = () => {
       }
 
       requestIdRef.current = null;
+      try {
+        if (importExisting) {
+          window.sessionStorage.setItem('mz_open_easyswitch_after_onboarding', '1');
+        } else {
+          window.sessionStorage.removeItem('mz_open_easyswitch_after_onboarding');
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
       setCreatedRedirecting(true);
     } catch (err: any) {
-      setError(err?.message || 'Failed to register pharmacy.');
-      if (err instanceof BackendCallError && err.diagnostics) {
-        const parts = [`Code: ${err.code}`, `Function: ${err.diagnostics.functionName}`];
-        if (err.diagnostics.region) parts.push(`Region: ${err.diagnostics.region}`);
-        if (err.diagnostics.projectId) parts.push(`Project: ${err.diagnostics.projectId}`);
-        setErrorMeta(parts.join(' • '));
-      }
+      setError(
+        err instanceof BackendCallError && err.message
+          ? err.message
+          : t('onboarding.errFailed')
+      );
       submittingRef.current = false;
       setSubmitting(false);
     }
@@ -185,9 +191,9 @@ export const PharmacyOnboarding: React.FC = () => {
           <div className="bg-teal-50/80 border border-teal-200 rounded-2xl p-4 flex items-start gap-3">
             <Sparkles className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-teal-950">30-Day Free Trial Included</p>
+              <p className="text-xs font-semibold text-teal-950">{t('onboarding.trialBadgeTitle')}</p>
               <p className="text-xs text-teal-900/80 leading-relaxed">
-                Activates automatically when you create your store. No card or manual approval required.
+                {t('onboarding.trialBadgeDesc')}
               </p>
             </div>
           </div>
@@ -195,9 +201,9 @@ export const PharmacyOnboarding: React.FC = () => {
           <div className="bg-white border border-slate-200 rounded-2xl p-4 flex items-start gap-3">
             <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-slate-900">Independent Private Workspace</p>
+              <p className="text-xs font-semibold text-slate-900">{t('onboarding.privateBadgeTitle')}</p>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Bound directly to your verified Pharmacy Owner account with zero shared data.
+                {t('onboarding.privateBadgeDesc')}
               </p>
             </div>
           </div>
@@ -206,12 +212,12 @@ export const PharmacyOnboarding: React.FC = () => {
         {legacySessionSummary.hasData && (
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2">
             <p className="text-xs font-bold text-amber-900">
-              Legacy Browser Session Data Detected ({legacySessionSummary.productsCount} products,{' '}
-              {legacySessionSummary.batchesCount} batches)
+              {t('onboarding.legacyTitle', {
+                products: legacySessionSummary.productsCount,
+                batches: legacySessionSummary.batchesCount,
+              })}
             </p>
-            <p className="text-xs text-amber-800">
-              Create your cloud pharmacy first, then you can import or export your previous session records from Settings.
-            </p>
+            <p className="text-xs text-amber-800">{t('onboarding.legacyDesc')}</p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
@@ -219,14 +225,14 @@ export const PharmacyOnboarding: React.FC = () => {
                 className="px-3 py-1.5 bg-amber-900 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 min-h-[36px]"
               >
                 <Download className="w-3.5 h-3.5" />
-                Export JSON Backup
+                {t('onboarding.legacyExport')}
               </button>
               <button
                 type="button"
                 onClick={clearLegacySession}
                 className="px-3 py-1.5 bg-white border border-amber-300 text-amber-900 text-xs font-semibold rounded-lg min-h-[36px]"
               >
-                Dismiss Legacy Cache
+                {t('onboarding.legacyDismiss')}
               </button>
             </div>
           </div>
@@ -246,7 +252,7 @@ export const PharmacyOnboarding: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label htmlFor="ob-name" className="block text-xs font-semibold text-slate-700 mb-1">
-                Pharmacy Name *
+                {t('onboarding.labelPharmacyName')}
               </label>
               <input
                 id="ob-name"
@@ -254,14 +260,14 @@ export const PharmacyOnboarding: React.FC = () => {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Shree Sai Medical & General Stores"
+                placeholder={t('onboarding.phPharmacyName')}
                 className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600 min-h-[44px]"
               />
             </div>
 
             <div>
               <label htmlFor="ob-owner" className="block text-xs font-semibold text-slate-700 mb-1">
-                Owner Name *
+                {t('onboarding.labelOwnerName')}
               </label>
               <input
                 id="ob-owner"
@@ -269,14 +275,14 @@ export const PharmacyOnboarding: React.FC = () => {
                 required
                 value={ownerName}
                 onChange={(e) => setOwnerName(e.target.value)}
-                placeholder="e.g. Rajesh Sharma"
+                placeholder={t('onboarding.phOwnerName')}
                 className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600 min-h-[44px]"
               />
             </div>
 
             <div>
               <label htmlFor="ob-email" className="block text-xs font-semibold text-slate-700 mb-1">
-                Verified Email Address
+                {t('onboarding.labelVerifiedEmail')}
               </label>
               <input
                 id="ob-email"
@@ -289,7 +295,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div>
               <label htmlFor="ob-phone" className="block text-xs font-semibold text-slate-700 mb-1">
-                Mobile Number *
+                {t('onboarding.labelPhone')}
               </label>
               <input
                 id="ob-phone"
@@ -304,7 +310,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div>
               <label htmlFor="ob-prefix" className="block text-xs font-semibold text-slate-700 mb-1">
-                Invoice Prefix (2–6 letters) *
+                {t('onboarding.labelPrefix')}
               </label>
               <input
                 id="ob-prefix"
@@ -320,7 +326,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div className="sm:col-span-2">
               <label htmlFor="ob-address" className="block text-xs font-semibold text-slate-700 mb-1">
-                Business Address *
+                {t('onboarding.labelAddress')}
               </label>
               <input
                 id="ob-address"
@@ -328,14 +334,14 @@ export const PharmacyOnboarding: React.FC = () => {
                 required
                 value={addressLine}
                 onChange={(e) => setAddressLine(e.target.value)}
-                placeholder="Shop No, Building, Road"
+                placeholder={t('onboarding.phAddress')}
                 className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600 min-h-[44px]"
               />
             </div>
 
             <div>
               <label htmlFor="ob-city" className="block text-xs font-semibold text-slate-700 mb-1">
-                City *
+                {t('onboarding.labelCity')}
               </label>
               <input
                 id="ob-city"
@@ -350,7 +356,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div>
               <label htmlFor="ob-state" className="block text-xs font-semibold text-slate-700 mb-1">
-                State *
+                {t('onboarding.labelState')}
               </label>
               <input
                 id="ob-state"
@@ -365,7 +371,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div>
               <label htmlFor="ob-pincode" className="block text-xs font-semibold text-slate-700 mb-1">
-                6-Digit PIN Code *
+                {t('onboarding.labelPincode')}
               </label>
               <input
                 id="ob-pincode"
@@ -382,7 +388,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div>
               <label htmlFor="ob-gstin" className="block text-xs font-semibold text-slate-700 mb-1">
-                GSTIN (Where Applicable)
+                {t('onboarding.labelGstin')}
               </label>
               <input
                 id="ob-gstin"
@@ -397,7 +403,7 @@ export const PharmacyOnboarding: React.FC = () => {
 
             <div className="sm:col-span-2">
               <label htmlFor="ob-dl" className="block text-xs font-semibold text-slate-700 mb-1">
-                Drug Licence Details (Where Applicable)
+                {t('onboarding.labelDl')}
               </label>
               <input
                 id="ob-dl"
@@ -411,18 +417,43 @@ export const PharmacyOnboarding: React.FC = () => {
             </div>
           </div>
 
+          <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label className="flex items-start gap-2.5 text-xs text-teal-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={importExisting}
+                  onChange={(e) => setImportExisting(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">
+                    Already using another software? Import your existing data.
+                  </strong>
+                  <span className="text-teal-900/80 block mt-0.5">
+                    Open EasySwitch right after creating your pharmacy to bring in CSV/XLSX exports from EasySol, Marg ERP, Vyapar, myBillBook, or Excel.
+                  </span>
+                </span>
+              </label>
+              {importExisting && (
+                <button
+                  type="button"
+                  onClick={() => setImportExisting(false)}
+                  className="text-xs font-semibold text-teal-800 hover:underline self-start sm:self-center shrink-0"
+                >
+                  Skip &amp; start fresh
+                </button>
+              )}
+            </div>
+          </div>
+
           {error && (
             <div
               role="alert"
               className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2"
             >
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-              <div className="space-y-1 min-w-0">
-                <p className="leading-relaxed">{error}</p>
-                {errorMeta && (
-                  <p className="text-[11px] font-mono text-rose-700/90 break-all">{errorMeta}</p>
-                )}
-              </div>
+              <p className="leading-relaxed min-w-0">{error}</p>
             </div>
           )}
 
@@ -434,10 +465,10 @@ export const PharmacyOnboarding: React.FC = () => {
             {(submitting || createdRedirecting) && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
               {createdRedirecting
-                ? 'Opening Your Dashboard...'
+                ? t('onboarding.openingDashboard')
                 : submitting
-                  ? 'Creating Workspace & Activating Trial...'
-                  : 'Create Pharmacy & Activate Free Trial'}
+                  ? t('onboarding.creating')
+                  : t('onboarding.createPharmacy')}
             </span>
           </button>
         </form>

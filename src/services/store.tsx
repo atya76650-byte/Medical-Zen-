@@ -23,6 +23,7 @@ import {
   HeldBillLine,
   InventoryAdjustment,
   InventoryAdjustmentReason,
+  InvoiceBranding,
   LedgerPaymentMode,
   Membership,
   OperatingExpense,
@@ -102,6 +103,7 @@ import {
   ensureCanonicalOwnerDocsRemote,
   runBranchMigrationRemote,
   saveGeneralCategoriesRemote,
+  saveInvoiceBrandingRemote,
   subscribeBranches,
   subscribePharmacyDoc,
   subscribePharmacyMemberships,
@@ -251,6 +253,19 @@ import {
   normalizeUserProfileFields,
 } from '../domain/userProfile.ts';
 import { syncUserProfileRemote } from './repositories/userRepository.ts';
+import {
+  canStartOperationalSubscriptions,
+  canStartPharmacyDocSubscription,
+  computeRetryBackoffMs,
+  deriveWorkspaceInitPhase,
+  deriveWorkspaceSyncStatus,
+  getRequiredWorkspaceCollections,
+  isTransientSyncDiagnosticCode,
+  mapDiagnosticCodeToCollectionStatus,
+  type CollectionLoadStatus,
+  type WorkspaceInitPhase,
+  type WorkspaceSyncStatus,
+} from '../domain/syncLifecycle.ts';
 
 const SELECTED_PHARMACY_KEY = 'selected_pharmacy_id';
 const SELECTED_BRANCH_KEY = 'selected_branch_id';
@@ -309,6 +324,12 @@ interface PharmacyContextType extends AppState {
   authReady: boolean;
   pharmacyLoading: boolean;
   dataLoading: boolean;
+  dataSyncStatus: WorkspaceSyncStatus;
+  workspaceInitPhase: WorkspaceInitPhase;
+  collectionStates: Record<string, CollectionLoadStatus>;
+  failedCollections: string[];
+  lastSyncedAt: string | null;
+  isDataReady: boolean;
   syncError: FirestoreSyncError | null;
   lastMutationError: string | null;
   clearMutationError: () => void;
@@ -340,6 +361,7 @@ interface PharmacyContextType extends AppState {
 
   createPharmacy: (data: Partial<Pharmacy>) => Promise<string>;
   updatePharmacy: (data: Partial<Pharmacy>) => Promise<void>;
+  saveInvoiceBranding: (branding: InvoiceBranding) => Promise<void>;
   updatePharmacySettings: (
     patch: Omit<UpdatePharmacySettingsPayload, 'pharmacyId'>
   ) => Promise<void>;
@@ -772,6 +794,8 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [pharmacyLoading, setPharmacyLoading] = useState<boolean>(false);
   const [membershipsResolvedForUid, setMembershipsResolvedForUid] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [collectionStates, setCollectionStates] = useState<Record<string, CollectionLoadStatus>>({});
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<FirestoreSyncError | null>(null);
   const [lastMutationError, setLastMutationError] = useState<string | null>(null);
   const [syncRetryNonce, setSyncRetryNonce] = useState<number>(0);
@@ -788,6 +812,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const repairedOwnerDocsRef = useRef<Set<string>>(new Set());
   const lastSyncedUserKeyRef = useRef<string | null>(null);
   const membershipsTokenRefreshedForUidRef = useRef<string | null>(null);
+  const transientRetryAttemptRef = useRef<number>(0);
   const pendingCreatedPharmacyRef = useRef<{
     pharmacyId: string;
     expiresAtMs: number;
@@ -830,6 +855,8 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setGeneralItems([]);
     setGeneralItemMovements([]);
     setGeneralItemReturns([]);
+    setCollectionStates({});
+    setLastSyncedAt(null);
   }, []);
 
   // Derive authenticated user
@@ -922,6 +949,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setPharmacyMap({});
     setResolvedPharmacyIds({});
     clearOperationalState();
+    setMembershipsResolvedForUid(null);
     setPharmacyLoading(true);
     setSyncError(null);
 
@@ -932,22 +960,28 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       activeUid,
       (mems) => {
         if (cancelled) return;
+        const ownedMems = mems.filter((m) => m.uid === activeUid);
         const pending = pendingCreatedPharmacyRef.current;
         if (pending && Date.now() < pending.expiresAtMs) {
-          const foundPending = mems.some((m) => m.pharmacyId === pending.pharmacyId);
+          const foundPending = ownedMems.some((m) => m.pharmacyId === pending.pharmacyId);
           if (foundPending) {
-            setUserMemberships(mems);
+            setUserMemberships(ownedMems);
           } else {
             // Preserve newly created optimistic membership if an earlier/cached empty snapshot arrives first
             setUserMemberships((prev) => {
-              const optimistic = prev.find((m) => m.pharmacyId === pending.pharmacyId);
-              if (!optimistic) return mems;
-              return [optimistic, ...mems.filter((m) => m.pharmacyId !== pending.pharmacyId)];
+              const optimistic = prev.find(
+                (m) => m.uid === activeUid && m.pharmacyId === pending.pharmacyId
+              );
+              if (!optimistic) return ownedMems;
+              return [
+                optimistic,
+                ...ownedMems.filter((m) => m.pharmacyId !== pending.pharmacyId),
+              ];
             });
           }
         } else {
           if (pending) pendingCreatedPharmacyRef.current = null;
-          setUserMemberships(mems);
+          setUserMemberships(ownedMems);
         }
         setMembershipsResolvedForUid(activeUid);
         setPharmacyLoading(false);
@@ -992,29 +1026,43 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [isDemoMode, authReady, firebaseUser?.uid, firebaseUser?.emailVerified, syncRetryNonce, clearOperationalState]);
 
+  // Scope memberships strictly to the currently authenticated UID to prevent cross-account leakage during switches
+  const scopedUserMemberships = useMemo(() => {
+    if (!firebaseUser?.uid) return [];
+    return userMemberships.filter((m) => m.uid === firebaseUser.uid);
+  }, [userMemberships, firebaseUser?.uid]);
+
   // 2. Subscribe to pharmacy docs for every active membership
   const membershipPharmacyIds = useMemo(
     () =>
-      Array.from(new Set(userMemberships.map((m) => m.pharmacyId)))
+      Array.from(new Set(scopedUserMemberships.map((m) => m.pharmacyId)))
         .sort()
         .join(','),
-    [userMemberships]
+    [scopedUserMemberships]
   );
 
   useEffect(() => {
-    if (isDemoMode || !firebaseUser?.emailVerified) return;
-
     const ids = membershipPharmacyIds ? membershipPharmacyIds.split(',') : [];
-    if (ids.length === 0) {
+    const canSubscribe = canStartPharmacyDocSubscription({
+      isDemoMode,
+      authReady,
+      uid: firebaseUser?.uid,
+      emailVerified: firebaseUser?.emailVerified === true,
+      membershipsResolvedForUid,
+      membershipPharmacyIds: ids,
+    });
+
+    if (!canSubscribe) {
       const pending = pendingCreatedPharmacyRef.current;
-      if (pending && Date.now() < pending.expiresAtMs) {
-        return;
+      if (ids.length === 0 && !(pending && Date.now() < pending.expiresAtMs)) {
+        setPharmacyMap({});
+        setResolvedPharmacyIds({});
       }
-      setPharmacyMap({});
-      setResolvedPharmacyIds({});
       return;
     }
 
+    const activeUid = firebaseUser!.uid;
+    let cancelled = false;
     const idSet = new Set(ids);
     setResolvedPharmacyIds((prev) => {
       const next: Record<string, boolean> = {};
@@ -1028,6 +1076,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       subscribePharmacyDoc(
         pid,
         (docData) => {
+          if (cancelled) return;
           const pending = pendingCreatedPharmacyRef.current;
           const isPendingThisPharmacy =
             pending && pending.pharmacyId === pid && Date.now() < pending.expiresAtMs;
@@ -1046,6 +1095,16 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             return;
           }
 
+          if (docData.ownerUid && docData.ownerUid !== activeUid) {
+            setPharmacyMap((prev) => {
+              const next = { ...prev };
+              delete next[pid];
+              return next;
+            });
+            setResolvedPharmacyIds((prev) => ({ ...prev, [pid]: true }));
+            return;
+          }
+
           if (pending && pending.pharmacyId === pid) {
             pendingCreatedPharmacyRef.current = null;
           }
@@ -1053,40 +1112,86 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setResolvedPharmacyIds((prev) => ({ ...prev, [pid]: true }));
         },
         (err) => {
+          if (cancelled) return;
+          if (
+            err.isPermissionDenied &&
+            firebaseUser?.emailVerified &&
+            membershipsTokenRefreshedForUidRef.current !== activeUid
+          ) {
+            membershipsTokenRefreshedForUidRef.current = activeUid;
+            void firebaseUser
+              .getIdToken(true)
+              .then(() => {
+                if (!cancelled) {
+                  setSyncRetryNonce((n) => n + 1);
+                }
+              })
+              .catch(() => {
+                if (!cancelled) {
+                  if (idSet.has(pid)) {
+                    setResolvedPharmacyIds((prev) => ({ ...prev, [pid]: true }));
+                  }
+                  setSyncError((prev) => prev || err);
+                }
+              });
+            return;
+          }
           if (idSet.has(pid)) {
             setResolvedPharmacyIds((prev) => ({ ...prev, [pid]: true }));
           }
-          setSyncError(err);
+          setSyncError((prev) => prev || err);
         }
       )
     );
 
     return () => {
+      cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [isDemoMode, firebaseUser?.emailVerified, membershipPharmacyIds, syncRetryNonce]);
+  }, [
+    isDemoMode,
+    authReady,
+    firebaseUser?.uid,
+    firebaseUser?.emailVerified,
+    membershipsResolvedForUid,
+    membershipPharmacyIds,
+    syncRetryNonce,
+  ]);
 
   const activePharmacyId = useMemo(() => {
-    if (userMemberships.length === 0) return null;
-    if (selectedPharmacyId && userMemberships.some((m) => m.pharmacyId === selectedPharmacyId)) {
+    if (scopedUserMemberships.length === 0) return null;
+    if (
+      selectedPharmacyId &&
+      scopedUserMemberships.some((m) => m.pharmacyId === selectedPharmacyId)
+    ) {
       return selectedPharmacyId;
     }
-    return userMemberships[0].pharmacyId;
-  }, [userMemberships, selectedPharmacyId]);
+    return scopedUserMemberships[0].pharmacyId;
+  }, [scopedUserMemberships, selectedPharmacyId]);
 
   const activeMembership = useMemo(() => {
     if (isDemoMode) {
       return { ...demoMemberships[0], role: 'owner' as const };
     }
-    return selectActiveMembership(userMemberships, activePharmacyId, currentUser?.uid);
-  }, [isDemoMode, demoMemberships, activePharmacyId, currentUser?.uid, userMemberships]);
+    return selectActiveMembership(scopedUserMemberships, activePharmacyId, currentUser?.uid);
+  }, [isDemoMode, demoMemberships, activePharmacyId, currentUser?.uid, scopedUserMemberships]);
 
   const hasCanonicalMembership = useMemo(() => {
     if (isDemoMode) return true;
-    return hasCanonicalActiveMembership(userMemberships, activePharmacyId, currentUser?.uid);
-  }, [isDemoMode, userMemberships, activePharmacyId, currentUser?.uid]);
+    return hasCanonicalActiveMembership(scopedUserMemberships, activePharmacyId, currentUser?.uid);
+  }, [isDemoMode, scopedUserMemberships, activePharmacyId, currentUser?.uid]);
 
   const currentRole: UserRole | null = activeMembership?.role || null;
+
+  const activePharmacyDoc = useMemo(() => {
+    if (isDemoMode) return demoPharmacy;
+    if (!activePharmacyId) return null;
+    return pharmacyMap[activePharmacyId] || null;
+  }, [isDemoMode, demoPharmacy, activePharmacyId, pharmacyMap]);
+
+  const activePharmacyDocResolved = Boolean(
+    activePharmacyId && resolvedPharmacyIds[activePharmacyId]
+  );
 
   // 2a. Automatically create & update /users/{uid} when a verified user arrives or switches pharmacy/role
   useEffect(() => {
@@ -1096,6 +1201,10 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!firebaseUser) {
         lastSyncedUserKeyRef.current = null;
       }
+      return;
+    }
+
+    if (membershipsResolvedForUid !== firebaseUser.uid) {
       return;
     }
 
@@ -1126,12 +1235,37 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isDemoMode,
     authReady,
     firebaseUser,
+    membershipsResolvedForUid,
     activePharmacyId,
     currentRole,
     syncRetryNonce,
   ]);
 
-  // 3. Subscribe to operational collections for the selected activePharmacyId
+  // 3. Subscribe to operational collections ONLY after auth, membership, pharmacy doc, owner match,
+  // pending onboarding commit, and subscription state are all verified and settled.
+  const hasPendingCreateForActive = Boolean(
+    activePharmacyId &&
+      pendingCreatedPharmacyRef.current &&
+      pendingCreatedPharmacyRef.current.pharmacyId === activePharmacyId &&
+      Date.now() < pendingCreatedPharmacyRef.current.expiresAtMs
+  );
+
+  const canSubscribeOperational = canStartOperationalSubscriptions({
+    isDemoMode,
+    authReady,
+    uid: firebaseUser?.uid,
+    email: firebaseUser?.email,
+    emailVerified: firebaseUser?.emailVerified === true,
+    membershipsResolvedForUid,
+    activePharmacyId,
+    currentRole,
+    hasCanonicalMembership,
+    activePharmacyDocResolved,
+    pharmacyDoc: activePharmacyDoc,
+    hasPendingCreateCommit: hasPendingCreateForActive,
+    subscriptionResolved: Boolean(activePharmacyDoc && activePharmacyDocResolved),
+  });
+
   useEffect(() => {
     if (isDemoMode) {
       setDataLoading(false);
@@ -1140,29 +1274,41 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     clearOperationalState();
 
-    if (
-      !firebaseUser?.emailVerified ||
-      !activePharmacyId ||
-      !currentRole ||
-      !hasCanonicalMembership
-    ) {
+    if (!canSubscribeOperational || !activePharmacyId || !currentRole) {
       setDataLoading(false);
       return;
     }
 
+    const requiredNames = getRequiredWorkspaceCollections(currentRole);
+    const initialStates: Record<string, CollectionLoadStatus> = {};
+    for (const name of requiredNames) {
+      initialStates[name] = 'loading';
+    }
+    setCollectionStates(initialStates);
+    setLastSyncedAt(null);
     setDataLoading(true);
     setSyncError(null);
 
-    const canReadSupplierAndPurchaseData = currentRole === 'owner';
-    const pendingInitial = new Set(
-      canReadSupplierAndPurchaseData
-        ? ['products', 'batches', 'sales', 'purchases']
-        : ['products', 'batches', 'sales']
-    );
-    const markReady = (key: string) => {
-      pendingInitial.delete(key);
+    const settled = new Map<string, CollectionLoadStatus>();
+    const pendingInitial = new Set<string>(requiredNames);
+    const updateStatus = (name: string, nextStatus: CollectionLoadStatus) => {
+      if (tornDown) return;
+      settled.set(name, nextStatus);
+      pendingInitial.delete(name);
+      setCollectionStates((prev) =>
+        prev[name] === nextStatus ? prev : { ...prev, [name]: nextStatus }
+      );
       if (pendingInitial.size === 0) {
         setDataLoading(false);
+        const allHealthy = requiredNames.every((reqName) => {
+          const st = settled.get(reqName);
+          return st === 'loaded' || st === 'empty';
+        });
+        if (allHealthy) {
+          setLastSyncedAt(new Date().toISOString());
+        } else {
+          setLastSyncedAt(null);
+        }
       }
     };
 
@@ -1174,12 +1320,11 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubs.forEach((u) => u());
     };
 
-    const handleErr = (err: FirestoreSyncError) => {
+    const makeErrHandler = (collectionName: string) => (err: FirestoreSyncError) => {
       if (tornDown) return;
-      setSyncError(err);
-      setDataLoading(false);
-      // Only tear down all operational listeners when identity/verification itself is missing;
-      // keep non-failing collections readable when a single sub-collection fails rules/index checks.
+      const status = mapDiagnosticCodeToCollectionStatus(err.diagnosticCode);
+      updateStatus(collectionName, status);
+      setSyncError((prev) => prev || err);
       if (
         err.diagnosticCode === 'AUTHENTICATION_REQUIRED' ||
         err.diagnosticCode === 'EMAIL_NOT_VERIFIED'
@@ -1188,89 +1333,168 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     };
 
+    const makeListHandler = <T,>(collectionName: string, setter: (rows: T[]) => void) => (
+      rows: T[]
+    ) => {
+      if (tornDown) return;
+      setter(rows);
+      updateStatus(collectionName, rows.length === 0 ? 'empty' : 'loaded');
+    };
+
+    const makeDocHandler = <T,>(collectionName: string, setter: (doc: T | null) => void) => (
+      docData: T | null
+    ) => {
+      if (tornDown) return;
+      setter(docData);
+      updateStatus(collectionName, docData ? 'loaded' : 'empty');
+    };
+
+    const canReadSupplierAndPurchaseData = currentRole === 'owner';
+
     unsubs.push(
-      subscribePharmacySettings(activePharmacyId, setPharmacySettings, handleErr),
-      subscribeBranches(activePharmacyId, setBranches, handleErr),
+      subscribePharmacySettings(
+        activePharmacyId,
+        makeDocHandler('settings', setPharmacySettings),
+        makeErrHandler('settings')
+      ),
+      subscribeBranches(
+        activePharmacyId,
+        makeListHandler('branches', setBranches),
+        makeErrHandler('branches')
+      ),
       subscribeProducts(
         activePharmacyId,
-        (rows) => {
-          setProducts(rows);
-          markReady('products');
-        },
-        handleErr
+        makeListHandler('products', setProducts),
+        makeErrHandler('products')
       ),
-      subscribeProductBarcodes(activePharmacyId, setProductBarcodes, handleErr),
+      subscribeProductBarcodes(
+        activePharmacyId,
+        makeListHandler('productBarcodes', setProductBarcodes),
+        makeErrHandler('productBarcodes')
+      ),
       subscribeBatches(
         activePharmacyId,
-        (rows) => {
-          setBatches(rows);
-          markReady('batches');
-        },
-        handleErr
+        makeListHandler('batches', setBatches),
+        makeErrHandler('batches')
       ),
       subscribeSales(
         activePharmacyId,
-        (rows) => {
-          setSales(rows);
-          markReady('sales');
-        },
-        handleErr
+        makeListHandler('sales', setSales),
+        makeErrHandler('sales')
       ),
-      subscribeStockMovements(activePharmacyId, setStockMovements, handleErr),
-      subscribeStockTransfers(activePharmacyId, setStockTransfers, handleErr),
-      subscribeCustomers(activePharmacyId, setCustomers, handleErr),
-      subscribeCustomerPayments(activePharmacyId, setCustomerPayments, handleErr),
-      subscribeCustomerLedger(activePharmacyId, setCustomerLedger, handleErr),
-      subscribeReturns(activePharmacyId, setReturns, handleErr),
-      subscribeHeldBills(activePharmacyId, setHeldBills, handleErr),
-      subscribeGeneralItems(activePharmacyId, setGeneralItems, handleErr),
-      subscribeGeneralItemMovements(activePharmacyId, setGeneralItemMovements, handleErr),
-      subscribeGeneralItemReturns(activePharmacyId, setGeneralItemReturns, handleErr)
+      subscribeStockMovements(
+        activePharmacyId,
+        makeListHandler('stockMovements', setStockMovements),
+        makeErrHandler('stockMovements')
+      ),
+      subscribeStockTransfers(
+        activePharmacyId,
+        makeListHandler('stockTransfers', setStockTransfers),
+        makeErrHandler('stockTransfers')
+      ),
+      subscribeCustomers(
+        activePharmacyId,
+        makeListHandler('customers', setCustomers),
+        makeErrHandler('customers')
+      ),
+      subscribeCustomerPayments(
+        activePharmacyId,
+        makeListHandler('customerPayments', setCustomerPayments),
+        makeErrHandler('customerPayments')
+      ),
+      subscribeCustomerLedger(
+        activePharmacyId,
+        makeListHandler('customerLedger', setCustomerLedger),
+        makeErrHandler('customerLedger')
+      ),
+      subscribeReturns(
+        activePharmacyId,
+        makeListHandler('returns', setReturns),
+        makeErrHandler('returns')
+      ),
+      subscribeHeldBills(
+        activePharmacyId,
+        makeListHandler('heldBills', setHeldBills),
+        makeErrHandler('heldBills')
+      ),
+      subscribeGeneralItems(
+        activePharmacyId,
+        makeListHandler('generalItems', setGeneralItems),
+        makeErrHandler('generalItems')
+      ),
+      subscribeGeneralItemMovements(
+        activePharmacyId,
+        makeListHandler('generalItemMovements', setGeneralItemMovements),
+        makeErrHandler('generalItemMovements')
+      ),
+      subscribeGeneralItemReturns(
+        activePharmacyId,
+        makeListHandler('generalItemReturns', setGeneralItemReturns),
+        makeErrHandler('generalItemReturns')
+      )
     );
 
     if (canReadSupplierAndPurchaseData) {
       unsubs.push(
-        subscribeInventoryAdjustments(activePharmacyId, setInventoryAdjustments, handleErr),
-        subscribeStockAdjustmentRequests(activePharmacyId, setStockAdjustmentRequests, handleErr),
+        subscribeInventoryAdjustments(
+          activePharmacyId,
+          makeListHandler('inventoryAdjustments', setInventoryAdjustments),
+          makeErrHandler('inventoryAdjustments')
+        ),
+        subscribeStockAdjustmentRequests(
+          activePharmacyId,
+          makeListHandler('stockAdjustmentRequests', setStockAdjustmentRequests),
+          makeErrHandler('stockAdjustmentRequests')
+        ),
         subscribePurchases(
           activePharmacyId,
-          (rows) => {
-            setPurchases(rows);
-            markReady('purchases');
-          },
-          handleErr
+          makeListHandler('purchases', setPurchases),
+          makeErrHandler('purchases')
         ),
-        subscribeSuppliers(activePharmacyId, setSuppliers, handleErr),
-        subscribeSupplierPayments(activePharmacyId, setSupplierPayments, handleErr),
-        subscribeSupplierLedger(activePharmacyId, setSupplierLedger, handleErr),
-        subscribeOperatingExpenses(activePharmacyId, setOperatingExpenses, handleErr)
+        subscribeSuppliers(
+          activePharmacyId,
+          makeListHandler('suppliers', setSuppliers),
+          makeErrHandler('suppliers')
+        ),
+        subscribeSupplierPayments(
+          activePharmacyId,
+          makeListHandler('supplierPayments', setSupplierPayments),
+          makeErrHandler('supplierPayments')
+        ),
+        subscribeSupplierLedger(
+          activePharmacyId,
+          makeListHandler('supplierLedger', setSupplierLedger),
+          makeErrHandler('supplierLedger')
+        ),
+        subscribeOperatingExpenses(
+          activePharmacyId,
+          makeListHandler('operatingExpenses', setOperatingExpenses),
+          makeErrHandler('operatingExpenses')
+        )
       );
-    } else {
-      setInventoryAdjustments([]);
-      setStockAdjustmentRequests([]);
-      setPurchases([]);
-      setSuppliers([]);
-      setSupplierPayments([]);
-      setSupplierLedger([]);
-      setOperatingExpenses([]);
     }
 
     if (currentRole === 'owner') {
-      unsubs.push(subscribePharmacyMemberships(activePharmacyId, setPharmacyMemberships, handleErr));
-      unsubs.push(subscribeAuditLogs(activePharmacyId, setAuditLogs, handleErr));
-    } else {
-      setPharmacyMemberships([]);
-      setAuditLogs([]);
+      unsubs.push(
+        subscribePharmacyMemberships(
+          activePharmacyId,
+          makeListHandler('memberships', setPharmacyMemberships),
+          makeErrHandler('memberships')
+        ),
+        subscribeAuditLogs(
+          activePharmacyId,
+          makeListHandler('auditLogs', setAuditLogs),
+          makeErrHandler('auditLogs')
+        )
+      );
     }
 
     return teardown;
   }, [
     isDemoMode,
-    firebaseUser?.uid,
-    firebaseUser?.emailVerified,
+    canSubscribeOperational,
     activePharmacyId,
     currentRole,
-    hasCanonicalMembership,
     syncRetryNonce,
     clearOperationalState,
   ]);
@@ -1328,16 +1552,12 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const pharmacies = useMemo(() => {
     if (isDemoMode) return [demoPharmacy];
-    return userMemberships
+    return scopedUserMemberships
       .map((m) => pharmacyMap[m.pharmacyId])
       .filter((p): p is Pharmacy => Boolean(p));
-  }, [isDemoMode, demoPharmacy, userMemberships, pharmacyMap]);
+  }, [isDemoMode, demoPharmacy, scopedUserMemberships, pharmacyMap]);
 
-  const currentPharmacy = useMemo(() => {
-    if (isDemoMode) return demoPharmacy;
-    if (!activePharmacyId) return null;
-    return pharmacyMap[activePharmacyId] || null;
-  }, [isDemoMode, demoPharmacy, activePharmacyId, pharmacyMap]);
+  const currentPharmacy = activePharmacyDoc;
 
   // 2b. Auto-repair non-canonical owner membership documents (e.g. manually created Auto-ID doc in Console)
   // and ensure initial settings/{pharmacyId} exists before operational listeners subscribe.
@@ -1361,7 +1581,6 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     repairedOwnerDocsRef.current.add(attemptKey);
 
     let cancelled = false;
-    const expectedCanonicalId = getCanonicalMembershipId(activePharmacyId, firebaseUser.uid);
 
     void ensureCanonicalOwnerDocsRemote(currentPharmacy, { createCanonicalMembership: true })
       .then((repaired) => {
@@ -1372,8 +1591,11 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setSyncError({
             code: 'permission-denied',
             diagnosticCode: 'FIRESTORE_GET_DENIED',
-            message: `Membership document "${activeMembership?.id || ''}" does not use the required ID "${expectedCanonicalId}". Recreate it in Firestore under "memberships/${expectedCanonicalId}" with role "owner" and status "active", and ensure "pharmacies/${activePharmacyId}" sets ownerUid to "${firebaseUser.uid}".`,
-            path: `memberships/${expectedCanonicalId}`,
+            diagnosticRef: 'MZ-GET-PERM-MEMB',
+            collection: 'memberships',
+            message:
+              'Owner membership record requires verification before workspace data can load. Retry sync or contact support. (MZ-GET-PERM-MEMB)',
+            path: 'memberships',
             operationType: OperationType.GET,
             isPermissionDenied: true,
             isOffline: false,
@@ -1385,10 +1607,11 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setSyncError({
           code: typeof err?.code === 'string' ? err.code : 'permission-denied',
           diagnosticCode: 'FIRESTORE_WRITE_DENIED',
+          diagnosticRef: 'MZ-CREA-PERM-MEMB',
+          collection: 'memberships',
           message:
-            err?.message ||
-            `Could not initialize canonical membership "${expectedCanonicalId}". Verify pharmacy ownerUid and Firestore rules.`,
-          path: `memberships/${expectedCanonicalId}`,
+            'Could not initialize verified Pharmacy Owner membership. Retry sync or confirm workspace ownership. (MZ-CREA-PERM-MEMB)',
+          path: 'memberships',
           operationType: OperationType.CREATE,
           isPermissionDenied: true,
           isOffline: false,
@@ -1421,6 +1644,121 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     return resolvePharmacyEntitlement(currentPharmacy);
   }, [isDemoMode, currentPharmacy]);
+
+  const workspacePharmacyLoading = shouldWaitForPharmacyDoc({
+    membershipsLoading:
+      pharmacyLoading ||
+      Boolean(
+        !isDemoMode &&
+          firebaseUser?.emailVerified &&
+          membershipsResolvedForUid !== firebaseUser.uid &&
+          !syncError
+      ),
+    activePharmacyId,
+    hasActivePharmacyDoc: Boolean(currentPharmacy),
+    activePharmacyDocResolved,
+    hasSyncError: Boolean(syncError),
+  });
+
+  const requiredWorkspaceCollections = useMemo(
+    () => getRequiredWorkspaceCollections(currentRole),
+    [currentRole]
+  );
+
+  const derivedWorkspaceSync = useMemo(
+    () =>
+      deriveWorkspaceSyncStatus({
+        isDemoMode,
+        isOnline,
+        pharmacyLoading: workspacePharmacyLoading,
+        dataLoading,
+        hasGlobalError: Boolean(syncError),
+        globalErrorDiagnosticCode: syncError?.diagnosticCode ?? null,
+        subscriptionResolved: Boolean(currentPharmacy && activePharmacyDocResolved),
+        subscriptionOperational: subscriptionAccess.isOperational,
+        requiredCollections: requiredWorkspaceCollections,
+        collectionStates,
+      }),
+    [
+      isDemoMode,
+      isOnline,
+      workspacePharmacyLoading,
+      dataLoading,
+      syncError,
+      currentPharmacy,
+      activePharmacyDocResolved,
+      subscriptionAccess.isOperational,
+      requiredWorkspaceCollections,
+      collectionStates,
+    ]
+  );
+
+  const workspaceInitPhase = useMemo(
+    () =>
+      deriveWorkspaceInitPhase({
+        isDemoMode,
+        authReady,
+        isOnline,
+        isAuthenticated: Boolean(firebaseUser),
+        emailVerified: firebaseUser?.emailVerified === true,
+        membershipsResolved: Boolean(
+          firebaseUser?.uid && membershipsResolvedForUid === firebaseUser.uid
+        ),
+        hasActivePharmacyId: Boolean(activePharmacyId),
+        activePharmacyDocResolved,
+        hasActivePharmacyDoc: Boolean(currentPharmacy),
+        canSubscribeOperational,
+        dataLoading,
+        syncStatus: derivedWorkspaceSync.status,
+      }),
+    [
+      isDemoMode,
+      authReady,
+      isOnline,
+      firebaseUser,
+      membershipsResolvedForUid,
+      activePharmacyId,
+      activePharmacyDocResolved,
+      currentPharmacy,
+      canSubscribeOperational,
+      dataLoading,
+      derivedWorkspaceSync.status,
+    ]
+  );
+
+  // Controlled retry with exponential backoff strictly for transient errors (never permission-denied or missing-index).
+  useEffect(() => {
+    if (isDemoMode || !authReady || !isOnline || !firebaseUser?.emailVerified) {
+      transientRetryAttemptRef.current = 0;
+      return;
+    }
+    if (derivedWorkspaceSync.isDataReady || !syncError) {
+      if (derivedWorkspaceSync.isDataReady) {
+        transientRetryAttemptRef.current = 0;
+      }
+      return;
+    }
+    if (!isTransientSyncDiagnosticCode(syncError.diagnosticCode)) {
+      return;
+    }
+    if (transientRetryAttemptRef.current >= 3) {
+      return;
+    }
+    const delayMs = computeRetryBackoffMs(transientRetryAttemptRef.current);
+    transientRetryAttemptRef.current += 1;
+    const timer = window.setTimeout(() => {
+      setSyncRetryNonce((n) => n + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    isDemoMode,
+    authReady,
+    isOnline,
+    firebaseUser?.uid,
+    firebaseUser?.emailVerified,
+    derivedWorkspaceSync.isDataReady,
+    syncError,
+  ]);
 
   const authorizeOperation = useCallback(
     (
@@ -1541,6 +1879,8 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       expiresAtMs: Date.now() + 15000,
     };
     setSyncError(null);
+    setCollectionStates({});
+    setLastSyncedAt(null);
     if (res.membership) {
       const createdMembership = res.membership;
       setUserMemberships((prev) => [
@@ -1575,6 +1915,17 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return;
     }
     await trackMutation(() => updatePharmacyRemote(currentPharmacy.pharmacyId, data));
+  };
+
+  const saveInvoiceBranding = async (branding: InvoiceBranding) => {
+    if (!currentPharmacy) throw new Error('No active pharmacy');
+    if (isDemoMode) {
+      const now = new Date().toISOString();
+      setDemoPharmacy((prev) => ({ ...prev, invoiceBranding: branding, updatedAt: now }));
+      setDemoSettings((prev) => ({ ...prev, invoiceBranding: branding, updatedAt: now }));
+      return;
+    }
+    await trackMutation(() => saveInvoiceBrandingRemote(currentPharmacy.pharmacyId, branding));
   };
 
   const updatePharmacySettings = async (
@@ -5912,23 +6263,14 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isOnline,
 
         authReady,
-        pharmacyLoading: shouldWaitForPharmacyDoc({
-          membershipsLoading:
-            pharmacyLoading ||
-            Boolean(
-              !isDemoMode &&
-                firebaseUser?.emailVerified &&
-                membershipsResolvedForUid !== firebaseUser.uid &&
-                !syncError
-            ),
-          activePharmacyId,
-          hasActivePharmacyDoc: Boolean(currentPharmacy),
-          activePharmacyDocResolved: Boolean(
-            activePharmacyId && resolvedPharmacyIds[activePharmacyId]
-          ),
-          hasSyncError: Boolean(syncError),
-        }),
+        pharmacyLoading: workspacePharmacyLoading,
         dataLoading,
+        dataSyncStatus: derivedWorkspaceSync.status,
+        workspaceInitPhase,
+        collectionStates,
+        failedCollections: derivedWorkspaceSync.failedCollections,
+        lastSyncedAt,
+        isDataReady: derivedWorkspaceSync.isDataReady,
         syncError,
         lastMutationError,
         clearMutationError: () => setLastMutationError(null),
@@ -5957,6 +6299,7 @@ export const PharmacyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         createPharmacy,
         updatePharmacy,
+        saveInvoiceBranding,
         updatePharmacySettings,
         upsertBranch,
         adjustCustomerUdhaar,

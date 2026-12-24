@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { Store, Shield, LogOut, LogIn } from 'lucide-react';
 import { usePharmacy } from '../../services/store.tsx';
 import { useFirebaseAuth } from '../../services/firebaseAuth.tsx';
@@ -25,6 +25,18 @@ export const DesktopSidebar: React.FC = () => {
   } = usePharmacy();
   const { firebaseUser, authBusy, signIn, signOut } = useFirebaseAuth();
   const { t } = useI18n();
+  const location = useLocation();
+  const currentTab = new URLSearchParams(location.search).get('tab');
+
+  const isNavItemActive = (item: { id: string; path: string; end?: boolean }, routerActive: boolean): boolean => {
+    if (item.id === 'customers') {
+      return location.pathname === '/sales' && currentTab === 'customers';
+    }
+    if (item.id === 'sales') {
+      return (location.pathname === '/sales' && currentTab !== 'customers') || location.pathname.startsWith('/sales/');
+    }
+    return routerActive;
+  };
 
   const alertCount = useMemo(
     () =>
@@ -106,13 +118,14 @@ export const DesktopSidebar: React.FC = () => {
                   to={item.path}
                   end={item.end}
                   title={t(item.labelKey)}
-                  className={({ isActive }) =>
-                    `relative flex flex-col lg:flex-row items-center lg:justify-between justify-center gap-0.5 lg:gap-2.5 px-1.5 lg:px-3 py-1.5 lg:py-2 rounded-xl transition min-h-[38px] lg:min-h-[44px] ${
-                      isActive
+                  className={({ isActive }) => {
+                    const active = isNavItemActive(item, isActive);
+                    return `relative flex flex-col lg:flex-row items-center lg:justify-between justify-center gap-0.5 lg:gap-2.5 px-1.5 lg:px-3 py-1.5 lg:py-2 rounded-xl transition min-h-[38px] lg:min-h-[44px] ${
+                      active
                         ? 'bg-teal-50 text-teal-800 font-semibold border border-teal-200/80'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-transparent'
-                    }`
-                  }
+                    }`;
+                  }}
                 >
                   <div className="flex flex-col lg:flex-row items-center gap-0.5 lg:gap-2.5 min-w-0">
                     <NavDestinationIcon id={item.id} className="w-[18px] h-[18px] shrink-0" />

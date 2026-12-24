@@ -2447,8 +2447,7 @@ function isValidFirebaseId(value) {
   return typeof value === "string" && SAFE_ID_REGEX.test(value);
 }
 var SUPPORTED_SIGN_IN_PROVIDERS = /* @__PURE__ */ new Set([
-  "google.com",
-  "password"
+  "google.com"
 ]);
 var GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
 var CLOCK_SKEW_TOLERANCE_SEC = 30;
@@ -2625,7 +2624,7 @@ async function verifyFirebaseIdToken(token, options) {
     throw makeAuthError(
       403,
       "unsupported-sign-in-provider",
-      "This sign-in method is not permitted. Please sign in with a verified Google or email/password account."
+      "This sign-in method is not permitted. Please sign in with a verified Google account."
     );
   }
   return {

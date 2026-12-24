@@ -37,6 +37,7 @@ import {
 import { AccessibleDialog } from '../components/common/AccessibleDialog.tsx';
 import { FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID } from '../firebase.ts';
 import { getScopedStorageKey } from '../lib/firebaseConfig.ts';
+import { hasFailedCollection } from '../domain/syncLifecycle.ts';
 
 type AlertTab =
   | 'all'
@@ -101,8 +102,12 @@ export const AlertsPage: React.FC = () => {
     selectedBranchId,
     currentRole,
     dataLoading,
+    dataSyncStatus,
+    collectionStates,
+    lastSyncedAt,
     syncError,
     lastMutationError,
+    clearMutationError,
     retrySync,
     changeBatchStatus,
     approveReorderDraftPos,
@@ -681,20 +686,47 @@ export const AlertsPage: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
             Branch: <span className="font-semibold text-slate-800">{unified.branchName}</span> ·
-            Live inventory alerts ({unified.counts.activeVisibleCount} active ·{' '}
-            {unified.warningWindowDays}d expiry window)
+            Business date:{' '}
+            <span className="font-medium text-slate-700 tabular-nums">
+              {referenceDate.toLocaleDateString('en-IN', {
+                timeZone: 'Asia/Kolkata',
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              })}
+            </span>{' '}
+            · {unified.counts.activeVisibleCount} active · {unified.warningWindowDays}d expiry window
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <span className="text-[11px] text-slate-500 font-medium tabular-nums">
-            Synced{' '}
-            {referenceDate.toLocaleTimeString('en-IN', {
-              timeZone: 'Asia/Kolkata',
-              hour: '2-digit',
-              minute: '2-digit',
-            })}{' '}
-            IST
+          <span
+            className={`text-[11px] font-medium tabular-nums ${
+              syncError ||
+              hasFailedCollection(collectionStates, ['products', 'batches', 'generalItems'])
+                ? 'text-rose-700'
+                : dataSyncStatus === 'network_unavailable'
+                  ? 'text-amber-700'
+                  : 'text-slate-500'
+            }`}
+          >
+            {dataSyncStatus === 'permission_denied' || syncError
+              ? 'Sync failed — Retry required'
+              : dataSyncStatus === 'network_unavailable'
+                ? 'Offline — cached view'
+                : dataSyncStatus === 'missing_index'
+                  ? 'Index required — Retry after update'
+                  : dataSyncStatus === 'error'
+                    ? 'Sync error — Retry required'
+                    : dataLoading || !lastSyncedAt
+                      ? 'Loading live inventory…'
+                      : dataSyncStatus === 'subscription_restricted'
+                        ? 'Read-only (subscription restricted)'
+                        : `Synced ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', {
+                            timeZone: 'Asia/Kolkata',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })} IST`}
           </span>
           <button
             type="button"
@@ -722,113 +754,138 @@ export const AlertsPage: React.FC = () => {
               <p className="font-bold">
                 {syncError
                   ? `Unable to load live inventory (${syncError.path})`
-                  : 'Inventory update failed'}
+                  : 'Unable to save last update'}
               </p>
               <p className="text-red-800 break-words">
                 {syncError?.message || lastMutationError}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setReferenceDate(new Date());
-              retrySync();
-            }}
-            className="px-3.5 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white font-semibold shrink-0 min-h-[40px]"
-          >
-            Retry Sync
-          </button>
+          {syncError ? (
+            <button
+              type="button"
+              onClick={() => {
+                setReferenceDate(new Date());
+                retrySync();
+              }}
+              className="px-3.5 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white font-semibold shrink-0 min-h-[40px]"
+            >
+              Retry Sync
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={clearMutationError}
+              className="px-3.5 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white font-semibold shrink-0 min-h-[40px]"
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       )}
 
       {/* KPI Strip (Unified Counts, Responsive Grid) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        <button
-          type="button"
-          onClick={() => handleTabChange('expired')}
-          className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-red-300 text-left space-y-1 transition min-w-0"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-red-700">
-            <span className="truncate">Expired Stock</span>
-            <AlertOctagon className="w-4 h-4 text-red-600 shrink-0" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {unified.counts.expired}
-          </div>
-          <div className="text-[11px] text-slate-500 font-medium tabular-nums truncate">
-            Cost {formatPaise(unified.expirySummary.expiredCostValuationPaise)}
-          </div>
-        </button>
+      {(() => {
+        const alertsUnavailable =
+          Boolean(syncError) ||
+          hasFailedCollection(collectionStates, ['products', 'batches', 'generalItems']);
+        const salesUnavailable =
+          Boolean(syncError) || hasFailedCollection(collectionStates, ['sales']);
+        return (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+            <button
+              type="button"
+              onClick={() => handleTabChange('expired')}
+              className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-red-300 text-left space-y-1 transition min-w-0"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-red-700">
+                <span className="truncate">Expired Stock</span>
+                <AlertOctagon className="w-4 h-4 text-red-600 shrink-0" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 tabular-nums">
+                {alertsUnavailable ? '—' : unified.counts.expired}
+              </div>
+              <div className="text-[11px] text-slate-500 font-medium tabular-nums truncate">
+                {alertsUnavailable
+                  ? 'Unavailable — retry sync'
+                  : `Cost ${formatPaise(unified.expirySummary.expiredCostValuationPaise)}`}
+              </div>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleTabChange('out_of_stock')}
-          className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-red-300 text-left space-y-1 transition min-w-0"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-red-700">
-            <span className="truncate">Out of Stock</span>
-            <Archive className="w-4 h-4 text-red-600 shrink-0" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {unified.counts.outOfStock}
-          </div>
-          <div className="text-[11px] text-slate-500 font-medium truncate">
-            Zero sellable inventory
-          </div>
-        </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('out_of_stock')}
+              className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-red-300 text-left space-y-1 transition min-w-0"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-red-700">
+                <span className="truncate">Out of Stock</span>
+                <Archive className="w-4 h-4 text-red-600 shrink-0" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 tabular-nums">
+                {alertsUnavailable ? '—' : unified.counts.outOfStock}
+              </div>
+              <div className="text-[11px] text-slate-500 font-medium truncate">
+                {alertsUnavailable ? 'Unavailable — retry sync' : 'Zero sellable inventory'}
+              </div>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleTabChange('low_stock')}
-          className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-amber-300 text-left space-y-1 transition min-w-0"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-amber-800">
-            <span className="truncate">Low Stock</span>
-            <TrendingDown className="w-4 h-4 text-amber-600 shrink-0" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {unified.counts.lowStock}
-          </div>
-          <div className="text-[11px] text-slate-500 font-medium truncate">
-            At or below reorder threshold
-          </div>
-        </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('low_stock')}
+              className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-amber-300 text-left space-y-1 transition min-w-0"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-amber-800">
+                <span className="truncate">Low Stock</span>
+                <TrendingDown className="w-4 h-4 text-amber-600 shrink-0" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 tabular-nums">
+                {alertsUnavailable ? '—' : unified.counts.lowStock}
+              </div>
+              <div className="text-[11px] text-slate-500 font-medium truncate">
+                {alertsUnavailable ? 'Unavailable — retry sync' : 'At or below reorder threshold'}
+              </div>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleTabChange('expiring')}
-          className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-amber-300 text-left space-y-1 transition min-w-0"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-amber-800">
-            <span className="truncate">Expiring ≤{unified.warningWindowDays}d</span>
-            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {unified.counts.expiringSoon}
-          </div>
-          <div className="text-[11px] text-slate-500 font-medium tabular-nums truncate">
-            {unified.counts.expiring30} critical ≤30d
-          </div>
-        </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('expiring')}
+              className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-amber-300 text-left space-y-1 transition min-w-0"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-amber-800">
+                <span className="truncate">Expiring ≤{unified.warningWindowDays}d</span>
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 tabular-nums">
+                {alertsUnavailable ? '—' : unified.counts.expiringSoon}
+              </div>
+              <div className="text-[11px] text-slate-500 font-medium tabular-nums truncate">
+                {alertsUnavailable
+                  ? 'Unavailable — retry sync'
+                  : `${unified.counts.expiring30} critical ≤30d`}
+              </div>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleTabChange('reorder')}
-          className="col-span-2 md:col-span-1 p-4 bg-slate-900 text-white rounded-2xl text-left space-y-1 hover:bg-slate-800 transition min-w-0"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-teal-300">
-            <span className="truncate">Reorder &amp; Sales</span>
-            <ShoppingCart className="w-4 h-4 text-teal-400 shrink-0" />
+            <button
+              type="button"
+              onClick={() => handleTabChange('reorder')}
+              className="col-span-2 md:col-span-1 p-4 bg-slate-900 text-white rounded-2xl text-left space-y-1 hover:bg-slate-800 transition min-w-0"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-teal-300">
+                <span className="truncate">Reorder &amp; Sales</span>
+                <ShoppingCart className="w-4 h-4 text-teal-400 shrink-0" />
+              </div>
+              <div className="text-2xl font-bold tabular-nums">
+                {alertsUnavailable ? '—' : `${unified.counts.reorder} POs`}
+              </div>
+              <div className="text-[11px] text-slate-300 tabular-nums truncate">
+                {alertsUnavailable || salesUnavailable
+                  ? 'Unavailable — retry sync'
+                  : `${urgentReorderCount} urgent · Today ${formatPaise(todaySalesSummary.totalPaise)}`}
+              </div>
+            </button>
           </div>
-          <div className="text-2xl font-bold tabular-nums">
-            {unified.counts.reorder} POs
-          </div>
-          <div className="text-[11px] text-slate-300 tabular-nums truncate">
-            {urgentReorderCount} urgent · Today {formatPaise(todaySalesSummary.totalPaise)}
-          </div>
-        </button>
-      </div>
+        );
+      })()}
 
       {/* Category Tabs (Horizontal scroll safe on 320px+, wrap cleanly on desktop) */}
       <div

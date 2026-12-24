@@ -158,67 +158,112 @@ const UpdatePharmacySchema = z.object({
   invoiceBranding: InvoiceBrandingSchema.optional(),
 }).strict();
 
-export const updatePharmacy = onCall({ enforceAppCheck: ENFORCE_APP_CHECK }, async (request) => {
-  if (!request.auth) throw new HttpsError('unauthenticated', 'Login required.');
-  const uid = request.auth.uid;
-  const parsed = UpdatePharmacySchema.parse(request.data);
-  await checkRateLimit(uid, 'updatePharmacy', true);
+export const updatePharmacy = onCall(
+  { region: FUNCTIONS_REGION, enforceAppCheck: ENFORCE_APP_CHECK },
+  async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Login required.');
+    const uid = request.auth.uid;
+    const parsedResult = UpdatePharmacySchema.safeParse(request.data);
+    if (!parsedResult.success) {
+      throw new HttpsError(
+        'invalid-argument',
+        parsedResult.error.issues[0]?.message || 'Invalid pharmacy profile details.'
+      );
+    }
+    const parsed = parsedResult.data;
+    await checkRateLimit(uid, 'updatePharmacy', true);
 
-  await verifyMember(
-    parsed.pharmacyId,
-    uid,
-    request.auth.token.email_verified,
-    request.auth.token.email
-  );
-  await verifySubscriptionActive(parsed.pharmacyId);
-
-  const pRef = db.collection('pharmacies').doc(parsed.pharmacyId);
-  const pSnap = await pRef.get();
-  if (!pSnap.exists) throw new HttpsError('not-found', 'Pharmacy not found.');
-
-  const before = pSnap.data();
-  const { pharmacyId: _omitPharmacyId, ...fieldsToUpdate } = parsed;
-  const updatePayload = {
-    ...fieldsToUpdate,
-    updatedAt: FieldValue.serverTimestamp(),
-  };
-
-  await pRef.update(updatePayload);
-
-  const settingsSync: Record<string, any> = {};
-  if (parsed.invoicePrefix !== undefined) settingsSync.invoicePrefix = parsed.invoicePrefix;
-  if (parsed.roundOffBill !== undefined) settingsSync.roundOffBill = parsed.roundOffBill;
-  if (parsed.requireScheduleHDetails !== undefined) {
-    settingsSync.requireScheduleHDetails = parsed.requireScheduleHDetails;
-  }
-  if (parsed.retentionNote !== undefined) settingsSync.retentionNote = parsed.retentionNote;
-  if (parsed.invoiceBranding !== undefined) settingsSync.invoiceBranding = parsed.invoiceBranding;
-  if (Object.keys(settingsSync).length > 0) {
-    await db.collection('settings').doc(parsed.pharmacyId).set(
-      {
-        pharmacyId: parsed.pharmacyId,
-        ...settingsSync,
-        updatedAt: FieldValue.serverTimestamp(),
-        updatedByUid: uid,
-      },
-      { merge: true }
+    await verifyMember(
+      parsed.pharmacyId,
+      uid,
+      request.auth.token.email_verified,
+      request.auth.token.email
     );
+    await verifySubscriptionActive(parsed.pharmacyId);
+
+    try {
+      const pRef = db.collection('pharmacies').doc(parsed.pharmacyId);
+      const pSnap = await pRef.get();
+      if (!pSnap.exists) throw new HttpsError('not-found', 'Pharmacy not found.');
+
+      const { pharmacyId: _omitPharmacyId, ...rawFieldsToUpdate } = parsed;
+      const fieldsToUpdate: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(rawFieldsToUpdate)) {
+        if (value !== undefined) {
+          fieldsToUpdate[key] = value;
+        }
+      }
+      if (Object.keys(fieldsToUpdate).length === 0) {
+        return { success: true };
+      }
+
+      const now = FieldValue.serverTimestamp();
+      const batch = db.batch();
+      batch.update(pRef, {
+        ...fieldsToUpdate,
+        updatedAt: now,
+      });
+
+      const settingsSync: Record<string, unknown> = {};
+      if (parsed.invoicePrefix !== undefined) settingsSync.invoicePrefix = parsed.invoicePrefix;
+      if (parsed.roundOffBill !== undefined) settingsSync.roundOffBill = parsed.roundOffBill;
+      if (parsed.requireScheduleHDetails !== undefined) {
+        settingsSync.requireScheduleHDetails = parsed.requireScheduleHDetails;
+      }
+      if (parsed.retentionNote !== undefined) settingsSync.retentionNote = parsed.retentionNote;
+      if (parsed.invoiceBranding !== undefined) settingsSync.invoiceBranding = parsed.invoiceBranding;
+      if (Object.keys(settingsSync).length > 0) {
+        batch.set(
+          db.collection('settings').doc(parsed.pharmacyId),
+          {
+            pharmacyId: parsed.pharmacyId,
+            ...settingsSync,
+            updatedAt: now,
+            updatedByUid: uid,
+          },
+          { merge: true }
+        );
+      }
+
+      const auditSummary: Record<string, unknown> = {
+        updatedFieldCount: Object.keys(fieldsToUpdate).length,
+        hasBrandingUpdate: parsed.invoiceBranding !== undefined,
+      };
+      if (parsed.invoicePrefix !== undefined) auditSummary.invoicePrefix = parsed.invoicePrefix;
+      if (parsed.roundOffBill !== undefined) auditSummary.roundOffBill = parsed.roundOffBill;
+      if (parsed.requireScheduleHDetails !== undefined) {
+        auditSummary.requireScheduleHDetails = parsed.requireScheduleHDetails;
+      }
+
+      batch.set(db.collection('auditLogs').doc(), {
+        pharmacyId: parsed.pharmacyId,
+        actorUid: uid,
+        action: 'update_pharmacy',
+        entityType: 'pharmacy',
+        entityId: parsed.pharmacyId,
+        after: auditSummary,
+        createdAt: now,
+      });
+
+      await batch.commit();
+      return { success: true };
+    } catch (err) {
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      // Safe diagnostic log (no PII, emails, tokens, or request payloads)
+      console.error('[updatePharmacy] Unexpected backend error', {
+        projectId: firebaseAdminConfig.projectId,
+        databaseId: firebaseAdminConfig.firestoreDatabaseId,
+        code: (err as any)?.code ?? 'unknown',
+      });
+      throw new HttpsError(
+        'internal',
+        'Pharmacy profile update failed on the backend service. Please retry.'
+      );
+    }
   }
-
-  // Write audit log
-  await db.collection('auditLogs').add({
-    pharmacyId: parsed.pharmacyId,
-    actorUid: uid,
-    action: 'update_pharmacy',
-    entityType: 'pharmacy',
-    entityId: parsed.pharmacyId,
-    before,
-    after: updatePayload,
-    createdAt: FieldValue.serverTimestamp(),
-  });
-
-  return { success: true };
-});
+);
 
 // f) upsertProduct
 const UpsertProductSchema = z.object({

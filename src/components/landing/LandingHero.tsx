@@ -14,20 +14,20 @@ export const LandingHero: React.FC<LandingHeroProps> = ({ onGetStarted, onExplor
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
         <div className="text-center max-w-3xl mx-auto space-y-6">
-          {/* Badge */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-teal-400 text-xs font-semibold tracking-wide">
+          {/* Tagline */}
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-teal-300 text-xs font-semibold tracking-wide">
             <Zap className="w-3.5 h-3.5 shrink-0" />
-            <span>Built for Independent Pharmacies in India</span>
+            <span>Medical Zen · Every Rupee Accounted For.</span>
           </div>
 
           {/* Heading */}
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight">
-            Run Your Pharmacy. <span className="text-teal-400">Not Just Your Billing.</span>
+            Know Where Your <span className="text-teal-400">Pharmacy&apos;s Money Goes.</span>
           </h1>
 
           {/* Subtitle */}
           <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl mx-auto">
-            From medicine inventory and batch management to everyday billing and business insights, bring your pharmacy operations together with Medical Zen.
+            Bring billing, inventory, customer credit and financial visibility together in one intelligent workspace.
           </p>
 
           {/* CTAs */}
@@ -57,7 +57,7 @@ export const LandingHero: React.FC<LandingHeroProps> = ({ onGetStarted, onExplor
             </div>
             <div className="flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-teal-400" />
-              <span>Multi-Format Barcode &amp; DataMatrix Scanner</span>
+              <span>ZenShield Financial Intelligence</span>
             </div>
             <div className="flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-teal-400" />
@@ -66,7 +66,7 @@ export const LandingHero: React.FC<LandingHeroProps> = ({ onGetStarted, onExplor
           </div>
         </div>
 
-        {/* Product Mockup Preview */}
+        {/* Product Architecture Preview (zero fabricated proof metrics) */}
         <div className="mt-14 max-w-5xl mx-auto rounded-2xl bg-slate-800/80 border border-slate-700 p-3 sm:p-5 shadow-2xl backdrop-blur-md">
           <div className="bg-slate-900 rounded-xl overflow-hidden border border-slate-800">
             {/* Window bar */}
@@ -75,44 +75,47 @@ export const LandingHero: React.FC<LandingHeroProps> = ({ onGetStarted, onExplor
                 <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-rose-500 shrink-0" />
                 <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-amber-500 shrink-0" />
                 <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-emerald-500 shrink-0" />
-                <span className="ml-1.5 sm:ml-2 text-xs font-mono text-slate-400 truncate">medical-zen.app/pos</span>
+                <span className="ml-1.5 sm:ml-2 text-xs font-mono text-slate-400 truncate">medical-zen.app/zenshield</span>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-teal-400 font-mono bg-teal-950/60 px-2.5 py-1 rounded-md border border-teal-800/50 shrink-0">
                 <Shield className="w-3.5 h-3.5 shrink-0" />
-                <span>Illustrative Preview</span>
+                <span>Capability Overview</span>
               </div>
             </div>
 
-            {/* Dashboard Mockup Content */}
+            {/* Preview Content */}
             <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-3 gap-4 text-left">
-              {/* Stat card 1 */}
               <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60 space-y-2">
                 <div className="flex items-center justify-between text-slate-400 text-xs">
-                  <span>Today's Sales</span>
+                  <span>ZenShield</span>
                   <BarChart3 className="w-4 h-4 text-teal-400" />
                 </div>
-                <div className="text-2xl font-bold text-white tabular-nums">₹24,850.00</div>
-                <div className="text-[11px] text-emerald-400 font-medium">+18% vs yesterday</div>
+                <div className="text-base font-bold text-white">Financial Visibility</div>
+                <div className="text-[11px] text-slate-400">
+                  Separate receivables, confirmed losses, stock risk, and expenses cleanly
+                </div>
               </div>
 
-              {/* Stat card 2 */}
               <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60 space-y-2">
                 <div className="flex items-center justify-between text-slate-400 text-xs">
-                  <span>Active Medicines</span>
+                  <span>ZenPulse &amp; ZenScore</span>
                   <Package className="w-4 h-4 text-teal-400" />
                 </div>
-                <div className="text-2xl font-bold text-white tabular-nums">2,410 SKUs</div>
-                <div className="text-[11px] text-teal-400 font-medium">All batches indexed</div>
+                <div className="text-base font-bold text-white">Daily Summaries</div>
+                <div className="text-[11px] text-slate-400">
+                  English &amp; Hindi briefings plus transparent 0–100 record health tracking
+                </div>
               </div>
 
-              {/* Stat card 3 */}
               <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60 space-y-2">
                 <div className="flex items-center justify-between text-slate-400 text-xs">
-                  <span>Universal Scanner</span>
+                  <span>EasySwitch</span>
                   <ScanBarcode className="w-4 h-4 text-teal-400" />
                 </div>
-                <div className="text-sm font-bold text-white">1D, QR &amp; GS1 Ready</div>
-                <div className="text-[11px] text-slate-400">Zero-upload image decoding</div>
+                <div className="text-base font-bold text-white">CSV &amp; XLSX Import</div>
+                <div className="text-[11px] text-slate-400">
+                  Dry-run validation, column mapping, and reconciliation reports
+                </div>
               </div>
             </div>
           </div>

@@ -1,37 +1,37 @@
 import React from 'react';
-import { Package, Receipt, Clock, Truck, Users, BarChart3 } from 'lucide-react';
+import { ShieldCheck, MessageSquareText, Upload, Gauge, Receipt, Lock } from 'lucide-react';
 
 export const LandingTrust: React.FC = () => {
   const benefits = [
     {
-      icon: Package,
-      title: 'Organised Medicine Inventory',
-      description: 'Search over 250,000+ Indian medicine catalogue SKUs, track stock levels, and manage pack conversions effortlessly.',
+      icon: ShieldCheck,
+      title: 'ZenShield',
+      description: 'Financial visibility and business monitoring — separate customer receivables, confirmed losses, stock exposure, and operating expenses cleanly.',
+    },
+    {
+      icon: MessageSquareText,
+      title: 'ZenPulse',
+      description: 'Daily business summaries in English and Hindi with deterministic insights and local answers backed by verified store records.',
+    },
+    {
+      icon: Upload,
+      title: 'EasySwitch',
+      description: 'Simplified data migration from user-provided CSV and XLSX exports with column mapping, dry-run checks, and reconciliation reports.',
+    },
+    {
+      icon: Gauge,
+      title: 'ZenScore',
+      description: 'Transparent 0–100 business health tracking focused on record completeness, receivables follow-up, and reconciliation — never a credit rating.',
     },
     {
       icon: Receipt,
-      title: 'Faster Billing Workflows',
-      description: 'Lightning-fast POS billing with split tenders, GST calculation, round-offs, and instant thermal receipt printing.',
+      title: 'Everyday Billing & Batch Control',
+      description: 'Fast POS billing with GST calculations, split tenders, FEFO expiry tracking, customer Udhaar ledgers, and thermal/A4 receipts.',
     },
     {
-      icon: Clock,
-      title: 'Batch & Expiry Management',
-      description: 'First-Expiry-First-Out (FEFO) dispensing, batch inward tracking, and proactive expiry alerts to eliminate dead stock.',
-    },
-    {
-      icon: Truck,
-      title: 'Purchases & Suppliers',
-      description: 'Manage supplier invoices, purchase returns, free/bonus quantities, and FIFO payable ledger aging.',
-    },
-    {
-      icon: Users,
-      title: 'Strict Owner Security',
-      description: 'Two-role backend enforcement separates platform Super Admin from verified Pharmacy Owners with full tenant isolation.',
-    },
-    {
-      icon: BarChart3,
-      title: 'Business Reporting',
-      description: 'Accurate GST summaries (B2B/B2C), sales registers, Schedule H compliance registers, and profit analytics.',
+      icon: Lock,
+      title: 'Tenant Isolation & Owner Privacy',
+      description: 'Verified Pharmacy Owner authentication and Firestore security rules keep financial intelligence private to your workspace.',
     },
   ];
 
@@ -39,12 +39,12 @@ export const LandingTrust: React.FC = () => {
     <section id="features" className="py-20 bg-slate-50 border-b border-slate-200">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-2xl mx-auto space-y-3 mb-16">
-          <h2 className="text-xs font-bold uppercase tracking-widest text-teal-700">Core Capabilities</h2>
+          <h2 className="text-xs font-bold uppercase tracking-widest text-teal-700">Platform Capabilities</h2>
           <h3 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
-            Everything Your Pharmacy Needs, Connected.
+            Every Rupee Accounted For.
           </h3>
           <p className="text-sm sm:text-base text-slate-600">
-            Designed specifically for the day-to-day realities of independent medical stores and retail pharmacies in India.
+            Built for independent retail pharmacies in India with transparent calculations and zero fabricated metrics.
           </p>
         </div>
 

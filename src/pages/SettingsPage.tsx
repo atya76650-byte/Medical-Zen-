@@ -9,7 +9,7 @@ import {
   normalizeHsnCode,
   validateTaxClassificationRule,
 } from '../domain/taxRules.ts';
-import type { TaxCategory, TaxClassificationRule } from '../types/pharmacy.ts';
+import type { InvoiceBranding, TaxCategory, TaxClassificationRule } from '../types/pharmacy.ts';
 import {
   Shield,
   Building,
@@ -55,6 +55,7 @@ export const SettingsPage: React.FC = () => {
     currentUser,
     legacySessionSummary,
     updatePharmacy,
+    saveInvoiceBranding,
     updatePharmacySettings,
     upsertBranch,
     runBranchMigration,
@@ -140,6 +141,9 @@ export const SettingsPage: React.FC = () => {
   const [taxRuleError, setTaxRuleError] = useState<string | null>(null);
   const [isSavingTaxRules, setIsSavingTaxRules] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isSavingBranding, setIsSavingBranding] = useState(false);
+  const [brandingFeedback, setBrandingFeedback] = useState<string | null>(null);
+  const [brandingError, setBrandingError] = useState<string | null>(null);
 
   // Branch Modal State
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
@@ -310,12 +314,44 @@ export const SettingsPage: React.FC = () => {
     setError(null);
     setFeedback(null);
 
-    if (gstin && !isValidGstin(gstin)) {
+    const cleanGstin = gstin.trim().toUpperCase();
+    if (cleanGstin && !isValidGstin(cleanGstin)) {
       setError('Invalid GSTIN format (must be 15 alphanumeric characters)');
       return;
     }
-    if (!isValidPincode(pincode)) {
+    const cleanPincode = pincode.trim();
+    if (!isValidPincode(cleanPincode)) {
       setError('Invalid Pincode (must be exactly 6 digits)');
+      return;
+    }
+    const cleanPhone = phone.trim().replace(/\s+/g, '');
+    if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+      setError('Phone number must be between 10 and 15 characters');
+      return;
+    }
+    const cleanName = name.trim();
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      setError('Pharmacy name must be between 2 and 100 characters');
+      return;
+    }
+    const cleanAddress = addressLine.trim();
+    if (cleanAddress.length < 3 || cleanAddress.length > 200) {
+      setError('Address line must be between 3 and 200 characters');
+      return;
+    }
+    const cleanCity = city.trim();
+    if (cleanCity.length < 2 || cleanCity.length > 50) {
+      setError('City must be between 2 and 50 characters');
+      return;
+    }
+    const cleanState = state.trim();
+    if (cleanState.length < 2 || cleanState.length > 50) {
+      setError('State must be between 2 and 50 characters');
+      return;
+    }
+    const cleanPrefix = invoicePrefix.trim().toUpperCase();
+    if (!/^[A-Z]{2,6}$/.test(cleanPrefix)) {
+      setError(t('onboarding.errPrefix'));
       return;
     }
 
@@ -331,22 +367,22 @@ export const SettingsPage: React.FC = () => {
     };
     try {
       await updatePharmacy({
-        name,
-        addressLine,
-        city,
-        state,
-        pincode,
-        phone,
-        gstin: gstin.trim() || null,
+        name: cleanName,
+        addressLine: cleanAddress,
+        city: cleanCity,
+        state: cleanState,
+        pincode: cleanPincode,
+        phone: cleanPhone,
+        gstin: cleanGstin || null,
         drugLicenceNo: drugLicenceNo.trim() || null,
-        invoicePrefix: invoicePrefix.trim().toUpperCase(),
+        invoicePrefix: cleanPrefix,
         roundOffBill,
         requireScheduleHDetails: requireScheduleH,
-        retentionNote,
+        retentionNote: retentionNote.trim(),
         invoiceBranding: nextBranding,
       });
       await updatePharmacySettings({
-        invoicePrefix: invoicePrefix.trim().toUpperCase(),
+        invoicePrefix: cleanPrefix,
         roundOffBill,
         requireScheduleHDetails: requireScheduleH,
         lowStockDefaultThreshold: Math.max(0, Number(lowStockDefault) || 0),
@@ -361,11 +397,46 @@ export const SettingsPage: React.FC = () => {
         defaultCreditLimitPaise: defaultCreditLimitRupees.trim() ? Math.round(Number(defaultCreditLimitRupees) * 100) : null,
         defaultCreditPeriodDays: defaultCreditPeriodDays.trim() ? Math.max(0, Number(defaultCreditPeriodDays)) : null,
       });
-      setFeedback('Pharmacy profile, tax classifications, and operational settings saved to Firestore.');
+      setFeedback('Pharmacy profile, tax classifications, and operational settings saved.');
     } catch (err: any) {
       setError(err.message || 'Failed to update settings');
     } finally {
       setIsSavingProfile(false);
+    }
+  };
+
+  const applyBrandingPreset = (preset: InvoiceBranding) => {
+    setBrandTagline(preset.tagline || '');
+    setBrandHeaderNote(preset.headerNote || '');
+    setBrandFooterNote(preset.footerNote || '');
+    setBrandTerms(preset.termsAndConditions || '');
+    setBrandShowGstin(preset.showGstin ?? true);
+    setBrandShowDl(preset.showDrugLicence ?? true);
+    setBrandPrintFormat(preset.defaultPrintFormat || 'a4');
+    setBrandingError(null);
+    setBrandingFeedback(null);
+  };
+
+  const handleSaveBrandingOnly = async () => {
+    setBrandingError(null);
+    setBrandingFeedback(null);
+    setError(null);
+    setIsSavingBranding(true);
+    try {
+      await saveInvoiceBranding({
+        tagline: brandTagline.trim(),
+        headerNote: brandHeaderNote.trim(),
+        footerNote: brandFooterNote.trim(),
+        termsAndConditions: brandTerms.trim(),
+        showGstin: brandShowGstin,
+        showDrugLicence: brandShowDl,
+        defaultPrintFormat: brandPrintFormat,
+      });
+      setBrandingFeedback('Invoice branding & print preferences saved.');
+    } catch (err: any) {
+      setBrandingError(err?.message || 'Unable to save invoice branding right now.');
+    } finally {
+      setIsSavingBranding(false);
     }
   };
 
@@ -448,7 +519,7 @@ export const SettingsPage: React.FC = () => {
       setBranchPincode('');
       setBranchPhone('');
       setBranchIsDefault(false);
-      setFeedback('Branch created and saved to Firestore.');
+      setFeedback('Branch created and saved.');
     } catch (err: any) {
       setBranchError(err?.message || 'Failed to save branch');
     } finally {
@@ -777,99 +848,272 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         {/* Invoice Branding & Print Format */}
-        <div className="pt-4 space-y-3 border-t border-slate-100">
-          <div className="font-bold text-sm text-slate-900">Invoice Branding &amp; Print Preferences</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div id="invoice-branding-section" className="pt-4 space-y-4 border-t border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <label htmlFor="settings-brand-tagline" className="block font-semibold text-slate-700 mb-1">
-                Invoice Tagline
-              </label>
-              <input
-                id="settings-brand-tagline"
-                type="text"
-                maxLength={120}
-                value={brandTagline}
-                onChange={(e) => setBrandTagline(e.target.value)}
-                placeholder="e.g. Trusted Community Pharmacy"
-                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
-              />
+              <div className="font-bold text-sm text-slate-900">Invoice Branding &amp; Print Preferences</div>
+              <p className="text-[11px] text-slate-500">
+                Customize header tagline, notes, terms, statutory numbers, and default paper format across A4, thermal bills, PDFs, and shared links.
+              </p>
             </div>
-            <div>
-              <label htmlFor="settings-brand-format" className="block font-semibold text-slate-700 mb-1">
-                Default Print Format
-              </label>
-              <select
-                id="settings-brand-format"
-                value={brandPrintFormat}
-                onChange={(e) => setBrandPrintFormat(e.target.value as 'a4' | 'thermal80')}
-                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  applyBrandingPreset({
+                    tagline: 'Trusted Neighbourhood Pharmacy',
+                    headerNote: 'Genuine medicines · Free home delivery within 3 km',
+                    footerNote: 'Thank you for choosing us! Wishing you a speedy recovery.',
+                    termsAndConditions:
+                      'Medicines once dispensed cannot be returned without the original GST bill within 7 days. Open strips and cold-chain items are non-returnable.',
+                    showGstin: true,
+                    showDrugLicence: true,
+                    defaultPrintFormat: 'a4',
+                  })
+                }
+                className="px-2.5 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-lg text-[11px] font-semibold"
               >
-                <option value="a4">A4 Tax Invoice</option>
-                <option value="thermal80">80mm Thermal Receipt</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="settings-brand-header" className="block font-semibold text-slate-700 mb-1">
-                Header Note (Optional)
-              </label>
-              <input
-                id="settings-brand-header"
-                type="text"
-                maxLength={200}
-                value={brandHeaderNote}
-                onChange={(e) => setBrandHeaderNote(e.target.value)}
-                placeholder="e.g. Home delivery available within 3 km"
-                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="settings-brand-footer" className="block font-semibold text-slate-700 mb-1">
-                Footer Note
-              </label>
-              <input
-                id="settings-brand-footer"
-                type="text"
-                maxLength={200}
-                value={brandFooterNote}
-                onChange={(e) => setBrandFooterNote(e.target.value)}
-                placeholder="e.g. Thank you for visiting! Get well soon."
-                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="settings-brand-terms" className="block font-semibold text-slate-700 mb-1">
-                Terms &amp; Conditions
-              </label>
-              <textarea
-                id="settings-brand-terms"
-                rows={2}
-                maxLength={400}
-                value={brandTerms}
-                onChange={(e) => setBrandTerms(e.target.value)}
-                placeholder="e.g. Medicines once sold cannot be returned without original bill."
-                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
-              />
+                Community Pharmacy
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyBrandingPreset({
+                    tagline: '24x7 Chemist & Wellness Store',
+                    headerNote: 'Open 24 Hours · WhatsApp prescription refills available',
+                    footerNote: 'Verify batch & expiry at counter. Keep medicines out of reach of children.',
+                    termsAndConditions:
+                      'Schedule H & H1 drugs are dispensed strictly against a valid registered medical practitioner prescription.',
+                    showGstin: true,
+                    showDrugLicence: true,
+                    defaultPrintFormat: 'a4',
+                  })
+                }
+                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold"
+              >
+                24x7 Care
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyBrandingPreset({
+                    tagline: 'Express Retail Pharmacy',
+                    headerNote: 'Fast Counter Billing',
+                    footerNote: 'Thank you! Visit again.',
+                    termsAndConditions: 'Exchange within 7 days with original bill only.',
+                    showGstin: true,
+                    showDrugLicence: true,
+                    defaultPrintFormat: 'thermal80',
+                  })
+                }
+                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold"
+              >
+                80mm Thermal
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyBrandingPreset({
+                    tagline: '',
+                    headerNote: '',
+                    footerNote: '',
+                    termsAndConditions: '',
+                    showGstin: true,
+                    showDrugLicence: true,
+                    defaultPrintFormat: 'a4',
+                  })
+                }
+                className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-500 border border-slate-200 rounded-lg text-[11px] font-medium"
+              >
+                Clear
+              </button>
             </div>
           </div>
-          <div className="flex flex-wrap gap-6 pt-1">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={brandShowGstin}
-                onChange={(e) => setBrandShowGstin(e.target.checked)}
-                className="w-4 h-4 rounded text-teal-700"
-              />
-              <span className="font-semibold text-slate-800">Show GSTIN on printed/shared invoices</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={brandShowDl}
-                onChange={(e) => setBrandShowDl(e.target.checked)}
-                className="w-4 h-4 rounded text-teal-700"
-              />
-              <span className="font-semibold text-slate-800">Show Drug Licence No. on invoices</span>
-            </label>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="settings-brand-tagline" className="block font-semibold text-slate-700 mb-1">
+                  Invoice Tagline
+                </label>
+                <input
+                  id="settings-brand-tagline"
+                  type="text"
+                  maxLength={120}
+                  value={brandTagline}
+                  onChange={(e) => setBrandTagline(e.target.value)}
+                  placeholder="e.g. Trusted Community Pharmacy"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label htmlFor="settings-brand-format" className="block font-semibold text-slate-700 mb-1">
+                  Default Print Format
+                </label>
+                <select
+                  id="settings-brand-format"
+                  value={brandPrintFormat}
+                  onChange={(e) => setBrandPrintFormat(e.target.value as 'a4' | 'thermal80')}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
+                >
+                  <option value="a4">A4 Tax Invoice</option>
+                  <option value="thermal80">80mm Thermal Receipt</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="settings-brand-header" className="block font-semibold text-slate-700 mb-1">
+                  Header Note (Optional)
+                </label>
+                <input
+                  id="settings-brand-header"
+                  type="text"
+                  maxLength={240}
+                  value={brandHeaderNote}
+                  onChange={(e) => setBrandHeaderNote(e.target.value)}
+                  placeholder="e.g. Home delivery available within 3 km"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="settings-brand-footer" className="block font-semibold text-slate-700 mb-1">
+                  Footer Note
+                </label>
+                <input
+                  id="settings-brand-footer"
+                  type="text"
+                  maxLength={240}
+                  value={brandFooterNote}
+                  onChange={(e) => setBrandFooterNote(e.target.value)}
+                  placeholder="e.g. Thank you for visiting! Get well soon."
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl min-h-[42px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="settings-brand-terms" className="block font-semibold text-slate-700 mb-1">
+                  Terms &amp; Conditions
+                </label>
+                <textarea
+                  id="settings-brand-terms"
+                  rows={2}
+                  maxLength={500}
+                  value={brandTerms}
+                  onChange={(e) => setBrandTerms(e.target.value)}
+                  placeholder="e.g. Medicines once sold cannot be returned without original bill."
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
+                />
+              </div>
+              <div className="sm:col-span-2 flex flex-wrap gap-6 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={brandShowGstin}
+                    onChange={(e) => setBrandShowGstin(e.target.checked)}
+                    className="w-4 h-4 rounded text-teal-700"
+                  />
+                  <span className="font-semibold text-slate-800">Show GSTIN on printed/shared invoices</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={brandShowDl}
+                    onChange={(e) => setBrandShowDl(e.target.checked)}
+                    className="w-4 h-4 rounded text-teal-700"
+                  />
+                  <span className="font-semibold text-slate-800">Show Drug Licence No. on invoices</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Live Invoice Branding Preview */}
+            <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                <span>Live {brandPrintFormat === 'thermal80' ? '80mm Thermal' : 'A4 Tax Invoice'} Preview</span>
+                <span className="text-teal-700 font-mono">{(invoicePrefix || 'MZ').toUpperCase()}/26-27/001</span>
+              </div>
+              <div
+                className={`bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs mx-auto text-[11px] text-slate-700 space-y-2 ${
+                  brandPrintFormat === 'thermal80' ? 'max-w-[270px] font-mono text-[10px]' : 'w-full'
+                }`}
+              >
+                <div className="text-center border-b border-dashed border-slate-200 pb-2 space-y-0.5">
+                  <div className="font-bold text-slate-900 text-xs">{name.trim() || 'Your Pharmacy Name'}</div>
+                  {brandTagline.trim() && (
+                    <div className="text-teal-700 font-medium">{brandTagline.trim()}</div>
+                  )}
+                  <div className="text-[10px] text-slate-500">
+                    {[addressLine.trim(), city.trim(), state.trim(), pincode.trim()].filter(Boolean).join(', ') ||
+                      'Pharmacy Address'}
+                    {phone.trim() ? ` · Ph: ${phone.trim()}` : ''}
+                  </div>
+                  {(brandShowGstin || brandShowDl) && (
+                    <div className="text-[10px] text-slate-600 flex flex-wrap justify-center gap-x-2">
+                      {brandShowGstin && <span>GSTIN: {gstin.trim() || '27AABCU9603R1ZM'}</span>}
+                      {brandShowDl && <span>DL: {drugLicenceNo.trim() || 'MH-MZ-2026-9921'}</span>}
+                    </div>
+                  )}
+                  {brandHeaderNote.trim() && (
+                    <div className="mt-1 px-2 py-0.5 bg-teal-50 text-teal-800 rounded text-[10px] font-medium">
+                      {brandHeaderNote.trim()}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1 border-b border-dashed border-slate-200 pb-2">
+                  <div className="flex justify-between font-semibold text-slate-500 text-[10px]">
+                    <span>Item</span>
+                    <span>Total</span>
+                  </div>
+                  <div className="flex justify-between text-slate-800">
+                    <span>Paracetamol 650mg (1x15)</span>
+                    <span className="tabular-nums font-semibold">₹32.00</span>
+                  </div>
+                </div>
+
+                {brandFooterNote.trim() && (
+                  <div className="text-center font-semibold text-slate-800">{brandFooterNote.trim()}</div>
+                )}
+                {brandTerms.trim() && (
+                  <div className="text-[10px] text-slate-500 leading-snug border-t border-slate-100 pt-1.5">
+                    <span className="font-semibold text-slate-600">Terms: </span>
+                    {brandTerms.trim()}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {brandingError && (
+            <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{brandingError}</span>
+            </div>
+          )}
+
+          {brandingFeedback && (
+            <div role="status" className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-teal-800 font-semibold flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 text-teal-600 shrink-0" />
+              <span>{brandingFeedback}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isSavingBranding || isSavingProfile}
+              onClick={() => void handleSaveBrandingOnly()}
+              className="px-4 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white font-semibold rounded-xl min-h-[40px] flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{isSavingBranding ? 'Saving Branding...' : 'Save Invoice Branding'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsTestPrintModalOpen(true)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl min-h-[40px] flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Test Print Slip</span>
+            </button>
           </div>
         </div>
 
@@ -1355,7 +1599,17 @@ export const SettingsPage: React.FC = () => {
             <FileSpreadsheet className="w-4 h-4" />
             <span>Bulk Import CSV to Pharmacy</span>
           </button>
+          <Link
+            to="/easyswitch"
+            className="px-4 py-2.5 bg-white hover:bg-teal-50 border border-teal-300 text-teal-900 font-semibold rounded-xl flex items-center gap-2 min-h-[44px]"
+          >
+            <Database className="w-4 h-4 text-teal-700" />
+            <span>Open EasySwitch Data Migration Centre</span>
+          </Link>
         </div>
+        <p className="text-[11px] text-slate-500">
+          Migrating from EasySol, Marg ERP, Vyapar, myBillBook, Excel, or custom CSV exports? EasySwitch adds column mapping, dry-run validation, duplicate protection, and reconciliation reports.
+        </p>
       </div>
 
       {/* SaaS Subscription & Plan (separate from Staff & Access Roles) */}

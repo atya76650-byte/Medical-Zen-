@@ -1,4 +1,4 @@
-import { collection, doc, limit, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { collection, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../../firebase.ts';
 import type {
   ItcEligibility,
@@ -12,7 +12,8 @@ import type {
   TaxCategory,
 } from '../../types/pharmacy.ts';
 import { BackendCallError, callBackend } from '../functionsClient.ts';
-import { subscribeQuery, type FirestoreSyncError } from './firestoreUtils.ts';
+import { subscribeAllByPharmacy, type FirestoreSyncError } from './firestoreUtils.ts';
+import { compareByFieldWithIdTieBreak } from '../../domain/pagination.ts';
 
 export interface SavePurchaseDraftPayload {
   pharmacyId: string;
@@ -88,16 +89,19 @@ export function subscribePurchases(
   onData: (purchases: Purchase[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'purchases'), where('pharmacyId', '==', pharmacyId), limit(250));
-  return subscribeQuery<Purchase & Record<string, unknown>>(
-    q,
-    `purchases?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<Purchase & Record<string, unknown>>(
+    'purchases',
+    pharmacyId,
     'purchaseId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.purchaseId, 'desc')
+        ),
+    }
   );
 }
 
@@ -106,16 +110,19 @@ export function subscribeSuppliers(
   onData: (suppliers: Supplier[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'suppliers'), where('pharmacyId', '==', pharmacyId), limit(300));
-  return subscribeQuery<Supplier & Record<string, unknown>>(
-    q,
-    `suppliers?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<Supplier & Record<string, unknown>>(
+    'suppliers',
+    pharmacyId,
     'supplierId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => a.name.localeCompare(b.name));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 300,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.name || '', (x) => x.supplierId, 'asc')
+        ),
+    }
   );
 }
 
@@ -124,20 +131,19 @@ export function subscribeSupplierPayments(
   onData: (payments: SupplierPayment[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'supplierPayments'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(250)
-  );
-  return subscribeQuery<SupplierPayment & Record<string, unknown>>(
-    q,
-    `supplierPayments?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<SupplierPayment & Record<string, unknown>>(
+    'supplierPayments',
+    pharmacyId,
     'paymentId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.paymentId, 'desc')
+        ),
+    }
   );
 }
 
@@ -146,30 +152,39 @@ export function subscribeSupplierLedger(
   onData: (entries: SupplierLedgerEntry[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'supplierLedger'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(500)
-  );
-  return subscribeQuery<SupplierLedgerEntry & Record<string, unknown>>(
-    q,
-    `supplierLedger?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<SupplierLedgerEntry & Record<string, unknown>>(
+    'supplierLedger',
+    pharmacyId,
     'entryId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.entryId, 'desc')
+        ),
+    }
   );
 }
 
 export async function savePurchaseDraftRemote(
   payload: SavePurchaseDraftPayload
 ): Promise<{ success: boolean; purchaseId: string; poNumber: string; totalPaise: number }> {
-  return callBackend<
-    SavePurchaseDraftPayload,
-    { success: boolean; purchaseId: string; poNumber: string; totalPaise: number }
-  >('savePurchaseDraft', payload);
+  try {
+    return await callBackend<
+      SavePurchaseDraftPayload,
+      { success: boolean; purchaseId: string; poNumber: string; totalPaise: number }
+    >('savePurchaseDraft', payload, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Saving purchase drafts requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. No purchase draft was saved.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function postPurchaseRemote(payload: {
@@ -180,10 +195,20 @@ export async function postPurchaseRemote(payload: {
   receivedDate?: string;
   idempotencyKey?: string;
 }): Promise<{ success: boolean; purchaseId: string; grnNumber?: string; totalPaise: number }> {
-  return callBackend<
-    typeof payload,
-    { success: boolean; purchaseId: string; grnNumber?: string; totalPaise: number }
-  >('postPurchase', payload);
+  try {
+    return await callBackend<
+      typeof payload,
+      { success: boolean; purchaseId: string; grnNumber?: string; totalPaise: number }
+    >('postPurchase', payload, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Posting supplier GRN purchases requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. Use Catalogue intake to add stock batches directly.'
+      );
+    }
+    throw err;
+  }
 }
 
 function isFunctionUnavailableError(err: unknown): boolean {
@@ -197,7 +222,8 @@ export async function upsertSupplierRemote(
   try {
     return await callBackend<UpsertSupplierPayload, { success: boolean; supplierId: string }>(
       'upsertSupplier',
-      payload
+      payload,
+      { silent: true }
     );
   } catch (err) {
     if (isFunctionUnavailableError(err)) {
@@ -218,15 +244,25 @@ export async function recordSupplierPaymentRemote(
   voucherNumber?: string;
   newPayableBalancePaise: number;
 }> {
-  return callBackend<
-    RecordSupplierPaymentPayload,
-    {
-      success: boolean;
-      paymentId: string;
-      voucherNumber?: string;
-      newPayableBalancePaise: number;
+  try {
+    return await callBackend<
+      RecordSupplierPaymentPayload,
+      {
+        success: boolean;
+        paymentId: string;
+        voucherNumber?: string;
+        newPayableBalancePaise: number;
+      }
+    >('recordSupplierPayment', payload, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Recording supplier payments requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment. No payment was saved.'
+      );
     }
-  >('recordSupplierPayment', payload);
+    throw err;
+  }
 }
 
 export async function approveReorderDraftPosRemote(payload: {
@@ -246,8 +282,19 @@ export async function approveReorderDraftPosRemote(payload: {
   createdPurchaseIds: string[];
   poNumbers: string[];
 }> {
-  return callBackend<typeof payload, { success: boolean; createdPurchaseIds: string[]; poNumbers: string[] }>(
-    'approveReorderDraftPos',
-    payload
-  );
+  try {
+    return await callBackend<typeof payload, { success: boolean; createdPurchaseIds: string[]; poNumbers: string[] }>(
+      'approveReorderDraftPos',
+      payload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Generating draft purchase orders requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }

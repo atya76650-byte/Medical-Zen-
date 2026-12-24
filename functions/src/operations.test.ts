@@ -670,6 +670,8 @@ test('executeCreateReturnTx handles sales_return, purchase_return stock limits &
   assert.equal(store.getRaw('batches', 'batch_1')!.quantityOnHand, 10);
   assert.equal(store.getRaw('customers', 'cust_1')!.creditBalancePaise, 6000);
   assert.equal(store.getRaw('sales', 'sale_1')!.creditRemainingPaise, 44000);
+  assert.equal(store.getRaw('sales', 'sale_1')!.hasReturns, true);
+  assert.equal(store.getRaw('sales', 'sale_1')!.lastReturnId, sr1.returnId);
 
   const ledgerEntries = store.listRaw('customerLedger').filter((l) => l.customerId === 'cust_1');
   assert.equal(ledgerEntries.length, 1);

@@ -214,7 +214,7 @@ export const UpdatePharmacySettingsSchema = z
     udhaarEnabled: z.boolean().optional(),
     allowNewCreditSales: z.boolean().optional(),
     defaultCreditLimitPaise: z.number().int().min(0).nullable().optional(),
-    defaultCreditPeriodDays: z.number().int().min(0).max(365).optional(),
+    defaultCreditPeriodDays: z.number().int().min(0).max(365).nullable().optional(),
   })
   .strict();
 
@@ -1069,8 +1069,14 @@ export async function executeRecordCustomerPaymentTx(
         .collection('sales')
         .where('pharmacyId', '==', parsed.pharmacyId)
         .where('customerId', '==', parsed.customerId)
-        .limit(200)
+        .limit(450)
     );
+    if (customerSalesSnap.docs.length >= 450 && !parsed.saleId && (!parsed.selectedSaleIds || parsed.selectedSaleIds.length === 0)) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Customer has more than 450 invoices. Select specific invoices to allocate this payment safely.'
+      );
+    }
     const explicitSaleSnap =
       parsed.saleId &&
       !customerSalesSnap.docs.some((d) => d.id === parsed.saleId)
@@ -1812,8 +1818,14 @@ export async function executeCreateReturnTx(
         .collection('returns')
         .where('pharmacyId', '==', parsed.pharmacyId)
         .where('referenceId', '==', parsed.referenceId)
-        .limit(100)
+        .limit(450)
     );
+    if (priorReturnsSnap.docs.length >= 450) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Return history limit reached for this invoice. Contact support before creating another return.'
+      );
+    }
 
     const partyCol = parsed.type === 'sales_return' ? 'customers' : 'suppliers';
     const partyId =
@@ -2312,6 +2324,7 @@ export async function executeCreateReturnTx(
       }
     }
 
+    let saleUpdatedForReturn = false;
     if (
       partyRef &&
       partySnap?.exists &&
@@ -2334,11 +2347,14 @@ export async function executeCreateReturnTx(
           const appliedToSale = Math.min(curSaleRem, totalPaise);
           const nextSaleRem = curSaleRem - appliedToSale;
           tx.update(store.collection('sales').doc(parsed.referenceId), {
+            hasReturns: true,
+            lastReturnId: returnRef.id,
             creditRemainingPaise: nextSaleRem,
             paymentStatus: nextSaleRem === 0 ? 'paid' : 'partial',
             ...(nextSaleRem === 0 ? { creditSettledAt: nowFs } : {}),
             updatedAt: nowFs,
           });
+          saleUpdatedForReturn = true;
         }
 
         const ledgerRef = store.collection('customerLedger').doc();
@@ -2397,6 +2413,14 @@ export async function executeCreateReturnTx(
           });
         }
       }
+    }
+
+    if (parsed.type === 'sales_return' && !saleUpdatedForReturn) {
+      tx.update(store.collection('sales').doc(parsed.referenceId), {
+        hasReturns: true,
+        lastReturnId: returnRef.id,
+        updatedAt: nowFs,
+      });
     }
 
     tx.set(returnRef, {

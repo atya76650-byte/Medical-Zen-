@@ -767,7 +767,7 @@ export const MedicineReviewModal: React.FC<MedicineReviewModalProps> = ({
       onSaved?.({ savedTarget: 'cabinet' });
       setTimeout(() => onClose(), 900);
     } catch (err: any) {
-      setSaveError(err?.message || 'Failed to save medicine to Firestore.');
+      setSaveError(err?.message || 'Failed to save medicine. Please try again.');
     } finally {
       setIsSaving(false);
     }
@@ -1973,7 +1973,7 @@ export const MedicineReviewModal: React.FC<MedicineReviewModalProps> = ({
               {requiresGoogleSignIn ? (
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-3">
                   <span className="text-slate-700 font-medium">
-                    Sign in with Google to persist medicines in Firestore.
+                    Sign in with Google to save medicines to your account.
                   </span>
                   <button
                     type="button"

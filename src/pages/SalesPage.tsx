@@ -89,6 +89,7 @@ export const SalesPage: React.FC = () => {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
+  const requestedFilter = searchParams.get('filter');
   const [activeTab, setActiveTabState] = useState<'invoices' | 'customers' | 'returns'>(() =>
     requestedTab === 'customers' || requestedTab === 'returns' ? requestedTab : 'invoices'
   );
@@ -121,7 +122,24 @@ export const SalesPage: React.FC = () => {
   // Customer Directory & Detail state
   const [customerNotice, setCustomerNotice] = useState<string | null>(null);
   const [custSearch, setCustSearch] = useState('');
-  const [custStatusFilter, setCustStatusFilter] = useState<'all' | 'active' | 'archived' | 'with_due' | 'overdue'>('all');
+  const [custStatusFilter, setCustStatusFilter] = useState<'all' | 'active' | 'archived' | 'with_due' | 'overdue'>(() =>
+    requestedFilter === 'overdue' ||
+    requestedFilter === 'with_due' ||
+    requestedFilter === 'active' ||
+    requestedFilter === 'archived'
+      ? requestedFilter
+      : 'all'
+  );
+  useEffect(() => {
+    if (
+      requestedFilter === 'overdue' ||
+      requestedFilter === 'with_due' ||
+      requestedFilter === 'active' ||
+      requestedFilter === 'archived'
+    ) {
+      setCustStatusFilter(requestedFilter);
+    }
+  }, [requestedFilter]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
 
   // Add / Edit Customer Modal

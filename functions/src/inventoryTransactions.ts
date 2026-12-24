@@ -1984,6 +1984,10 @@ export async function executeCancelSaleTx(
       throw new HttpsError('failed-precondition', 'Sale is already cancelled.');
     }
 
+    if (sale.hasReturns === true) {
+      throw new HttpsError('failed-precondition', 'This invoice has a return. Review Sales Returns instead of cancelling the whole invoice.');
+    }
+
     // Read in this transaction so a conflicting return triggers a retry.
     const relatedReturns = await tx.getQuery(
       store.collection('returns')

@@ -74,7 +74,6 @@ export function isValidFirebaseId(value: unknown): value is string {
 
 export const SUPPORTED_SIGN_IN_PROVIDERS: ReadonlySet<string> = new Set([
   'google.com',
-  'password',
 ]);
 
 const GOOGLE_CERTS_URL =
@@ -317,7 +316,7 @@ export async function verifyFirebaseIdToken(
     throw makeAuthError(
       403,
       'unsupported-sign-in-provider',
-      'This sign-in method is not permitted. Please sign in with a verified Google or email/password account.'
+      'This sign-in method is not permitted. Please sign in with a verified Google account.'
     );
   }
 

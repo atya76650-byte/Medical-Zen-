@@ -18,7 +18,6 @@ import { SalesPage } from './pages/SalesPage.tsx';
 import { AlertsPage } from './pages/AlertsPage.tsx';
 import { canAccessRoute } from './domain/rules.ts';
 import { getSubscriptionBlockCopy } from './domain/subscription.ts';
-import { parseAuthActionParams } from './domain/passwordPolicy.ts';
 import { LegalPage } from './pages/LegalPage.tsx';
 import { AlertCircle, RefreshCw, WifiOff, Loader2, ShieldAlert, LogOut, CreditCard } from 'lucide-react';
 import { useFirebaseAuth } from './services/firebaseAuth.tsx';
@@ -46,6 +45,12 @@ const BillingPage = lazy(() =>
 );
 const AdminDashboardPage = lazy(() =>
   import('./pages/AdminDashboardPage.tsx').then((m) => ({ default: m.AdminDashboardPage }))
+);
+const ZenShieldPage = lazy(() =>
+  import('./pages/ZenShieldPage.tsx').then((m) => ({ default: m.ZenShieldPage }))
+);
+const EasySwitchPage = lazy(() =>
+  import('./pages/EasySwitchPage.tsx').then((m) => ({ default: m.EasySwitchPage }))
 );
 
 const ScheduleHRegisterPanel = lazy(() =>
@@ -118,6 +123,8 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     adminCheckLoading,
     pharmacyLoading,
     dataLoading,
+    dataSyncStatus,
+    failedCollections,
     syncError,
     lastMutationError,
     clearMutationError,
@@ -131,14 +138,9 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isLegalRoute = location.pathname === '/privacy' || location.pathname === '/terms';
   const isAdminRoute = location.pathname.startsWith('/admin');
   const isBillingRoute = location.pathname.startsWith('/billing');
-  const authAction = parseAuthActionParams(location.search);
 
   if (isPublicShareRoute || isLegalRoute) {
     return <main>{children}</main>;
-  }
-
-  if (authAction.mode === 'resetPassword' && authAction.oobCode) {
-    return <AuthGate />;
   }
 
   if (!authReady && !isDemoMode) {
@@ -251,6 +253,9 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   }
 
   if (!isDemoMode && !currentPharmacy) {
+    if (location.pathname !== '/onboarding') {
+      return <Navigate to="/onboarding" replace />;
+    }
     return <PharmacyOnboarding />;
   }
 
@@ -310,9 +315,20 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span className="truncate sm:whitespace-normal">
                 <strong className="font-mono text-[10px] bg-rose-800/70 px-1.5 py-0.5 rounded mr-1.5">
-                  {syncError.diagnosticCode}
+                  {dataSyncStatus === 'permission_denied'
+                    ? 'PERMISSION_DENIED'
+                    : dataSyncStatus === 'network_unavailable'
+                      ? 'NETWORK_UNAVAILABLE'
+                      : dataSyncStatus === 'missing_index'
+                        ? 'MISSING_INDEX'
+                        : syncError.diagnosticCode}
                 </strong>
                 {syncError.message}
+                {failedCollections.length > 1 && (
+                  <span className="ml-1.5 text-rose-100">
+                    ({failedCollections.length} datasets unavailable)
+                  </span>
+                )}
               </span>
             </div>
             <button
@@ -346,11 +362,48 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         )}
 
         {dataLoading ? (
-          <main className="flex-1 flex flex-col items-center justify-center p-8 gap-3 text-slate-500 pb-20 md:pb-8">
-            <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
-            <p className="text-xs font-medium">
-              {t('shell.syncingRecords', { name: currentPharmacy?.name || 'pharmacy' })}
-            </p>
+          <main
+            aria-busy="true"
+            aria-label={t('shell.syncingRecords', { name: currentPharmacy?.name || 'pharmacy' })}
+            className="flex-1 min-w-0 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5 pb-20 md:pb-8"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-2">
+                <div className="h-6 w-48 rounded-lg bg-slate-200/80 animate-pulse" />
+                <div className="h-3.5 w-64 max-w-full rounded bg-slate-200/60 animate-pulse" />
+              </div>
+              <div className="h-11 w-full sm:w-40 rounded-xl bg-slate-200/80 animate-pulse" />
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-28 rounded-2xl bg-white border border-slate-200 p-4 flex flex-col justify-between"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="h-3 w-20 rounded bg-slate-200/70 animate-pulse" />
+                    <div className="w-8 h-8 rounded-lg bg-slate-100 animate-pulse" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="h-6 w-24 rounded bg-slate-200/80 animate-pulse" />
+                    <div className="h-3 w-28 max-w-full rounded bg-slate-100 animate-pulse" />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {[0, 1].map((i) => (
+                <div
+                  key={i}
+                  className="h-56 rounded-2xl bg-white border border-slate-200 p-5 space-y-3"
+                >
+                  <div className="h-4 w-36 rounded bg-slate-200/80 animate-pulse" />
+                  <div className="h-12 w-full rounded-xl bg-slate-100 animate-pulse" />
+                  <div className="h-12 w-full rounded-xl bg-slate-100 animate-pulse" />
+                  <div className="h-12 w-full rounded-xl bg-slate-100 animate-pulse" />
+                </div>
+              ))}
+            </div>
           </main>
         ) : (
           <main className="flex-1 min-w-0 pb-[calc(72px+env(safe-area-inset-bottom,0px))] md:pb-8">
@@ -380,6 +433,8 @@ export default function App() {
                     <Route path="/signin" element={<Navigate to="/" replace />} />
                     <Route path="/signup" element={<Navigate to="/" replace />} />
                     <Route path="/register" element={<Navigate to="/" replace />} />
+                    <Route path="/forgot-password" element={<Navigate to="/" replace />} />
+                    <Route path="/onboarding" element={<Navigate to="/" replace />} />
                     <Route path="/privacy" element={<LegalPage document="privacy" />} />
                     <Route path="/terms" element={<LegalPage document="terms" />} />
                     <Route path="/billing" element={<BillingPage />} />
@@ -406,6 +461,22 @@ export default function App() {
                     <Route path="/sales" element={<SalesPage />} />
                     <Route path="/sales/:saleId" element={<InvoiceDetailPage />} />
                     <Route path="/i/:token" element={<PublicSharePage />} />
+                    <Route
+                      path="/zenshield"
+                      element={
+                        <RequireRole path="/zenshield">
+                          <ZenShieldPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route
+                      path="/easyswitch"
+                      element={
+                        <RequireRole path="/easyswitch">
+                          <EasySwitchPage />
+                        </RequireRole>
+                      }
+                    />
                     <Route
                       path="/reports"
                       element={

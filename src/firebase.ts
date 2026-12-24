@@ -2,24 +2,12 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
-  EmailAuthProvider,
   browserLocalPersistence,
-  browserSessionPersistence,
   setPersistence,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  verifyPasswordResetCode,
-  confirmPasswordReset,
-  applyActionCode,
-  updateProfile,
   linkWithPopup,
-  linkWithCredential,
-  reauthenticateWithPopup,
   signOut as firebaseSignOut,
   connectAuthEmulator,
 } from 'firebase/auth';
@@ -86,20 +74,65 @@ export enum OperationType {
 }
 
 export interface FirestoreErrorInfo {
-  error: string;
+  ref: string;
+  code: string;
   operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+  collection: string;
+  authenticated: boolean;
+  emailVerified: boolean;
+}
+
+function sanitizeFirestoreCollectionName(rawPath: string | null): string {
+  if (!rawPath) return 'records';
+  const seg = rawPath.split('?')[0].split('/').filter(Boolean)[0] || 'records';
+  return /^[a-zA-Z_]{2,40}$/.test(seg) ? seg : 'records';
+}
+
+export type FirestoreFailureCategory =
+  | 'auth_failure'
+  | 'missing_membership'
+  | 'permission_denied'
+  | 'missing_index'
+  | 'offline'
+  | 'subscription_restriction'
+  | 'backend_unavailable'
+  | 'data_sync_failure';
+
+export function classifyFirestoreFailureCategory(params: {
+  rawCode: string;
+  hasUser: boolean;
+  emailVerified: boolean;
+  collection: string;
+  navigatorOnline: boolean;
+}): { category: FirestoreFailureCategory; label: string } {
+  const code = (params.rawCode || '').toLowerCase();
+  if (!params.navigatorOnline || code.includes('unavailable')) {
+    return {
+      category: code.includes('unavailable') && params.navigatorOnline ? 'backend_unavailable' : 'offline',
+      label: code.includes('unavailable') && params.navigatorOnline
+        ? 'Service temporarily unavailable'
+        : 'You appear to be offline',
+    };
+  }
+  if (code.includes('unauthenticated') || (!params.hasUser && code.includes('permission-denied'))) {
+    return { category: 'auth_failure', label: 'Please sign in again' };
+  }
+  if (code.includes('permission-denied')) {
+    if (!params.emailVerified) {
+      return { category: 'auth_failure', label: 'Verify your email address to continue' };
+    }
+    if (params.collection === 'memberships') {
+      return { category: 'missing_membership', label: 'No active pharmacy membership verified' };
+    }
+    return { category: 'permission_denied', label: 'Access denied for this pharmacy record' };
+  }
+  if (code.includes('failed-precondition')) {
+    return { category: 'missing_index', label: 'A required database query index is missing' };
+  }
+  if (code.includes('resource-exhausted')) {
+    return { category: 'subscription_restriction', label: 'Workspace request limit reached' };
+  }
+  return { category: 'data_sync_failure', label: 'Data synchronization failed' };
 }
 
 export function handleFirestoreError(
@@ -107,25 +140,33 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+  const rawCode = typeof (error as any)?.code === 'string' ? (error as any).code : 'unknown';
+  const collection = sanitizeFirestoreCollectionName(path);
+  const safeOp = String(operationType || 'OP').toUpperCase().slice(0, 4);
+  const safeCode = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'ERR';
+  const hasUser = Boolean(auth.currentUser);
+  const emailVerified = auth.currentUser?.emailVerified === true;
+  const navigatorOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  const classification = classifyFirestoreFailureCategory({
+    rawCode,
+    hasUser,
+    emailVerified,
+    collection,
+    navigatorOnline,
+  });
+  const errInfo: FirestoreErrorInfo & { category: FirestoreFailureCategory } = {
+    ref: `MZ-${safeOp}-${safeCode}`,
+    code: rawCode,
+    category: classification.category,
     operationType,
-    path,
+    collection,
+    authenticated: hasUser,
+    emailVerified,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('[Medical Zen Firestore Error]', JSON.stringify(errInfo));
+  throw new Error(
+    `${classification.label} while updating ${collection} (${errInfo.ref}).`
+  );
 }
 
 if (typeof window !== 'undefined') {
@@ -158,56 +199,6 @@ export async function completeGoogleRedirectResult() {
   return getRedirectResult(auth);
 }
 
-export async function registerWithEmailPassword(
-  email: string,
-  password: string,
-  displayName?: string
-) {
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  const cleanedName = displayName?.trim();
-  if (cleanedName) {
-    await updateProfile(cred.user, { displayName: cleanedName }).catch(() => {});
-  }
-  await sendEmailVerification(cred.user).catch(() => {});
-  return cred;
-}
-
-export async function signInWithEmailPassword(
-  email: string,
-  password: string,
-  rememberMe: boolean = true
-) {
-  await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence).catch(
-    () => {
-      // Fallback silently in restricted private browsing modes
-    }
-  );
-  return signInWithEmailAndPassword(auth, email.trim(), password);
-}
-
-export async function sendResetPasswordEmail(email: string) {
-  return sendPasswordResetEmail(auth, email.trim());
-}
-
-export async function verifyResetActionCode(oobCode: string): Promise<string> {
-  return verifyPasswordResetCode(auth, oobCode.trim());
-}
-
-export async function completePasswordResetAction(oobCode: string, newPassword: string): Promise<void> {
-  return confirmPasswordReset(auth, oobCode.trim(), newPassword);
-}
-
-export async function applyEmailVerificationCode(oobCode: string): Promise<void> {
-  return applyActionCode(auth, oobCode.trim());
-}
-
-export async function resendVerificationEmail() {
-  if (!auth.currentUser) {
-    throw new Error('Please sign in first to resend the verification email.');
-  }
-  return sendEmailVerification(auth.currentUser);
-}
-
 export async function reloadCurrentUser() {
   if (!auth.currentUser) return null;
   await auth.currentUser.reload();
@@ -222,34 +213,6 @@ export async function linkGoogleToCurrentUser() {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   return linkWithPopup(auth.currentUser, provider);
-}
-
-export async function linkPasswordToCurrentUser(newPassword: string) {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error('You must be signed in with a verified email account to add a password.');
-  }
-  const alreadyLinked = user.providerData.some((p) => p.providerId === 'password');
-  if (alreadyLinked) {
-    const err = new Error('A password is already linked to this account.') as Error & { code?: string };
-    err.code = 'auth/provider-already-linked';
-    throw err;
-  }
-  const credential = EmailAuthProvider.credential(user.email, newPassword);
-  try {
-    return await linkWithCredential(user, credential);
-  } catch (err: any) {
-    if (err?.code === 'auth/requires-recent-login') {
-      const hasGoogle = user.providerData.some((p) => p.providerId === 'google.com');
-      if (hasGoogle) {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account', login_hint: user.email });
-        await reauthenticateWithPopup(user, provider);
-        return linkWithCredential(user, credential);
-      }
-    }
-    throw err;
-  }
 }
 
 export async function signOutGoogle() {

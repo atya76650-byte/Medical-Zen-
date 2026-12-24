@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, Edit2, Plus, Power, Tag, X } from 'lucide-react';
+import { AccessibleDialog } from '../common/AccessibleDialog.tsx';
 import type { GeneralItemCategory } from '../../types/pharmacy.ts';
 import { slugifyCategoryId, validateGeneralCategoryInput } from '../../domain/generalItems.ts';
 
@@ -122,40 +123,43 @@ export const GeneralCategoriesModal: React.FC<GeneralCategoriesModalProps> = ({
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Manage General Item Categories"
-    >
-      <div className="bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[92dvh] sm:max-h-[85vh] flex flex-col overflow-hidden pb-safe sm:pb-0">
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
-        </div>
-        <div className="px-5 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700">
-              <Tag className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">Manage Categories</h2>
-              <p className="text-[11px] text-slate-500">
-                Rename or reorder without changing existing product records.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-xl"
-            aria-label="Close modal"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+  const footer = (
+    <div className="flex items-center justify-end gap-2">
+      <button
+        type="button"
+        onClick={onClose}
+        disabled={saving}
+        className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 min-h-[44px]"
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        disabled={saving}
+        onClick={handleSave}
+        className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold min-h-[44px]"
+      >
+        {saving ? 'Saving...' : 'Save Categories'}
+      </button>
+    </div>
+  );
 
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+  return (
+    <AccessibleDialog
+      open={open}
+      onClose={onClose}
+      closeDisabled={saving}
+      maxWidthClass="max-w-lg"
+      title="Manage Categories"
+      subtitle="Rename or reorder without changing existing product records."
+      headerIcon={
+        <div className="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700">
+          <Tag className="w-4 h-4" />
+        </div>
+      }
+      footer={footer}
+    >
+      <div className="space-y-4 text-xs">
           {error && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 font-medium">
               {error}
@@ -285,26 +289,7 @@ export const GeneralCategoriesModal: React.FC<GeneralCategoriesModalProps> = ({
               </div>
             ))}
           </div>
-        </div>
-
-        <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-slate-50 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 min-h-[44px]"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleSave}
-            className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold min-h-[44px]"
-          >
-            {saving ? 'Saving...' : 'Save Categories'}
-          </button>
-        </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 };

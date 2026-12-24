@@ -1,22 +1,24 @@
-import { collection, limit, query, where } from 'firebase/firestore';
-import { db } from '../../firebase.ts';
 import type { AuditLog } from '../../types/pharmacy.ts';
-import { subscribeQuery, type FirestoreSyncError } from './firestoreUtils.ts';
+import { subscribeAllByPharmacy, type FirestoreSyncError } from './firestoreUtils.ts';
+import { compareByFieldWithIdTieBreak } from '../../domain/pagination.ts';
 
 export function subscribeAuditLogs(
   pharmacyId: string,
   onData: (logs: AuditLog[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'auditLogs'), where('pharmacyId', '==', pharmacyId), limit(300));
-  return subscribeQuery<AuditLog & Record<string, unknown>>(
-    q,
-    `auditLogs?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<AuditLog & Record<string, unknown>>(
+    'auditLogs',
+    pharmacyId,
     'id',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 300,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.id, 'desc')
+        ),
+    }
   );
 }

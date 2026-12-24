@@ -130,7 +130,7 @@ export const PurchasesPage: React.FC = () => {
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
-    if (tabParam === 'draft' || tabParam === 'posted' || tabParam === 'suppliers') {
+    if (tabParam === 'draft' || tabParam === 'posted' || tabParam === 'suppliers' || tabParam === 'returns') {
       setActiveTab(tabParam);
     }
   }, [searchParams]);

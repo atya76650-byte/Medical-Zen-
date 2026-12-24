@@ -9,6 +9,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -20,6 +21,7 @@ import {
   getCanonicalMembershipId,
   normalizeInvoicePrefix,
 } from '../../domain/canonicalOwner.ts';
+import { diagnosePharmacyFirestoreWriteBlock } from '../../domain/subscription.ts';
 import type {
   Branch,
   GeneralItemCategory,
@@ -414,12 +416,124 @@ export async function ensureCanonicalOwnerDocsRemote(
   return modified;
 }
 
+function isFunctionUnavailableError(err: unknown): boolean {
+  if (!(err instanceof BackendCallError)) return false;
+  return err.code === 'internal' || err.code === 'not-found' || err.code === 'unavailable';
+}
+
+function sanitizeInvoiceBrandingInput(branding: InvoiceBranding): InvoiceBranding {
+  const clean: InvoiceBranding = {};
+  if (branding.tagline !== undefined) clean.tagline = String(branding.tagline).trim().slice(0, 120);
+  if (branding.headerNote !== undefined) clean.headerNote = String(branding.headerNote).trim().slice(0, 240);
+  if (branding.footerNote !== undefined) clean.footerNote = String(branding.footerNote).trim().slice(0, 240);
+  if (branding.termsAndConditions !== undefined) {
+    clean.termsAndConditions = String(branding.termsAndConditions).trim().slice(0, 500);
+  }
+  if (branding.showGstin !== undefined) clean.showGstin = Boolean(branding.showGstin);
+  if (branding.showDrugLicence !== undefined) clean.showDrugLicence = Boolean(branding.showDrugLicence);
+  if (branding.defaultPrintFormat === 'a4' || branding.defaultPrintFormat === 'thermal80') {
+    clean.defaultPrintFormat = branding.defaultPrintFormat;
+  }
+  return clean;
+}
+
+async function mapFallbackWriteError(
+  err: unknown,
+  actionLabel: string,
+  pharmacyId: string,
+  uid: string,
+  email?: string | null,
+  requireOperationalPlan = false,
+  failedStage?: string
+): Promise<BackendCallError> {
+  if (err instanceof BackendCallError) return err;
+  const code = String((err as any)?.code || '');
+  if (code.includes('permission-denied')) {
+    const [pResult, mResult] = await Promise.allSettled([
+      getDoc(doc(db, 'pharmacies', pharmacyId)),
+      getDoc(doc(db, 'memberships', getCanonicalMembershipId(pharmacyId, uid))),
+    ]);
+
+    const rawPharmacy =
+      pResult.status === 'fulfilled' && pResult.value.exists()
+        ? (pResult.value.data() as Record<string, unknown>)
+        : null;
+    const rawMembership =
+      mResult.status === 'fulfilled' && mResult.value.exists()
+        ? (mResult.value.data() as Record<string, unknown>)
+        : null;
+
+    if (mResult.status === 'fulfilled' && !mResult.value.exists()) {
+      return new BackendCallError(
+        'permission-denied',
+        `Permission denied while saving ${actionLabel}: canonical owner membership record is missing for this pharmacy and account.`
+      );
+    }
+
+    if (mResult.status === 'fulfilled' && rawMembership) {
+      if (rawMembership.status !== 'active' || rawMembership.role !== 'owner') {
+        return new BackendCallError(
+          'permission-denied',
+          `Permission denied while saving ${actionLabel}: membership status is "${String(
+            rawMembership.status ?? 'unknown'
+          )}" with role "${String(rawMembership.role ?? 'unknown')}" (requires active owner).`
+        );
+      }
+    }
+
+    if (rawPharmacy) {
+      const diagnosticMessage = diagnosePharmacyFirestoreWriteBlock({
+        actionLabel,
+        actorUid: uid,
+        actorEmail: email ?? null,
+        rawPharmacy,
+        rawMembership,
+        requireOperationalPlan,
+      });
+      if (failedStage && diagnosticMessage.includes('latest Firestore security rules are deployed')) {
+        return new BackendCallError(
+          'permission-denied',
+          `${diagnosticMessage} (stage: ${failedStage})`
+        );
+      }
+      return new BackendCallError('permission-denied', diagnosticMessage);
+    }
+
+    const stageSuffix = failedStage ? ` (stage: ${failedStage})` : '';
+    return new BackendCallError(
+      'permission-denied',
+      `Permission denied while saving ${actionLabel}. Confirm you are signed in as the verified Pharmacy Owner and that the latest Firestore security rules are deployed.${stageSuffix}`
+    );
+  }
+  return new BackendCallError(
+    'internal',
+    `Unable to save ${actionLabel} right now. Please check your connection and try again.`
+  );
+}
+
+async function ensureSettingsDocExistsForFallback(
+  pharmacyId: string,
+  uid: string,
+  fallbackPrefix?: string
+): Promise<void> {
+  const settingsRef = doc(db, 'settings', pharmacyId);
+  const settingsSnap = await getDoc(settingsRef);
+  if (settingsSnap.exists()) return;
+  let rawPrefix = fallbackPrefix;
+  if (!rawPrefix) {
+    const pSnap = await getDoc(doc(db, 'pharmacies', pharmacyId));
+    rawPrefix = pSnap.exists() ? String(pSnap.data()?.invoicePrefix || 'MZ') : 'MZ';
+  }
+  const prefix = normalizeInvoicePrefix(rawPrefix);
+  await setDoc(settingsRef, buildInitialSettingsDoc(pharmacyId, prefix, uid, serverTimestamp()));
+}
+
 export async function updatePharmacyRemote(
   pharmacyId: string,
   patch: Partial<Pharmacy>
 ): Promise<{ success: boolean }> {
-  const allowed: Record<string, unknown> = { pharmacyId };
-  const keys: Array<keyof Pharmacy> = [
+  const cleanPharmacyPatch: Record<string, unknown> = {};
+  const allowedKeys: Array<keyof Pharmacy> = [
     'name',
     'addressLine',
     'city',
@@ -434,21 +548,418 @@ export async function updatePharmacyRemote(
     'retentionNote',
     'invoiceBranding',
   ];
-  for (const key of keys) {
-    if (patch[key] !== undefined) {
-      allowed[key] = patch[key];
+
+  for (const key of allowedKeys) {
+    if (patch[key] === undefined) continue;
+    if (key === 'phone') {
+      cleanPharmacyPatch[key] = String(patch[key]).trim().replace(/\s+/g, '');
+    } else if (key === 'gstin') {
+      const raw = patch[key] ? String(patch[key]).trim().toUpperCase() : '';
+      cleanPharmacyPatch[key] = raw || null;
+    } else if (key === 'drugLicenceNo') {
+      const raw = patch[key] ? String(patch[key]).trim() : '';
+      cleanPharmacyPatch[key] = raw || null;
+    } else if (key === 'invoicePrefix') {
+      cleanPharmacyPatch[key] = String(patch[key]).trim().toUpperCase();
+    } else if (key === 'name' || key === 'addressLine' || key === 'city' || key === 'state' || key === 'pincode' || key === 'retentionNote') {
+      cleanPharmacyPatch[key] = String(patch[key]).trim();
+    } else if (key === 'invoiceBranding' && patch[key]) {
+      cleanPharmacyPatch[key] = sanitizeInvoiceBrandingInput(patch[key] as InvoiceBranding);
+    } else {
+      cleanPharmacyPatch[key] = patch[key];
     }
   }
-  return callBackend<Record<string, unknown>, { success: boolean }>('updatePharmacy', allowed);
+
+  if (Object.keys(cleanPharmacyPatch).length === 0) {
+    return { success: true };
+  }
+
+  // Client-side pre-validation matching backend schema & Firestore rules
+  if (typeof cleanPharmacyPatch.name === 'string' && (cleanPharmacyPatch.name.length < 2 || cleanPharmacyPatch.name.length > 100)) {
+    throw new BackendCallError('invalid-argument', 'Pharmacy name must be between 2 and 100 characters.');
+  }
+  if (typeof cleanPharmacyPatch.addressLine === 'string' && (cleanPharmacyPatch.addressLine.length < 3 || cleanPharmacyPatch.addressLine.length > 200)) {
+    throw new BackendCallError('invalid-argument', 'Address line must be between 3 and 200 characters.');
+  }
+  if (typeof cleanPharmacyPatch.city === 'string' && (cleanPharmacyPatch.city.length < 2 || cleanPharmacyPatch.city.length > 50)) {
+    throw new BackendCallError('invalid-argument', 'City must be between 2 and 50 characters.');
+  }
+  if (typeof cleanPharmacyPatch.state === 'string' && (cleanPharmacyPatch.state.length < 2 || cleanPharmacyPatch.state.length > 50)) {
+    throw new BackendCallError('invalid-argument', 'State must be between 2 and 50 characters.');
+  }
+  if (typeof cleanPharmacyPatch.pincode === 'string' && !/^[1-9][0-9]{5}$/.test(cleanPharmacyPatch.pincode)) {
+    throw new BackendCallError('invalid-argument', 'Invalid Pincode (must be exactly 6 digits).');
+  }
+  if (typeof cleanPharmacyPatch.phone === 'string' && (cleanPharmacyPatch.phone.length < 10 || cleanPharmacyPatch.phone.length > 15)) {
+    throw new BackendCallError('invalid-argument', 'Phone number must be between 10 and 15 characters.');
+  }
+  if (
+    typeof cleanPharmacyPatch.gstin === 'string' &&
+    !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanPharmacyPatch.gstin)
+  ) {
+    throw new BackendCallError('invalid-argument', 'Invalid GSTIN format (must be 15 alphanumeric characters).');
+  }
+  if (typeof cleanPharmacyPatch.drugLicenceNo === 'string' && cleanPharmacyPatch.drugLicenceNo.length > 50) {
+    throw new BackendCallError('invalid-argument', 'Drug licence number must be 50 characters or fewer.');
+  }
+  if (typeof cleanPharmacyPatch.invoicePrefix === 'string' && !/^[A-Z]{2,6}$/.test(cleanPharmacyPatch.invoicePrefix)) {
+    throw new BackendCallError('invalid-argument', 'Invoice prefix must be 2 to 6 uppercase letters.');
+  }
+  if (typeof cleanPharmacyPatch.retentionNote === 'string' && cleanPharmacyPatch.retentionNote.length > 500) {
+    throw new BackendCallError('invalid-argument', 'Retention note must be 500 characters or fewer.');
+  }
+
+  const allowed: Record<string, unknown> = { pharmacyId, ...cleanPharmacyPatch };
+
+  try {
+    return await callBackend<Record<string, unknown>, { success: boolean }>('updatePharmacy', allowed, {
+      silent: true,
+    });
+  } catch (err) {
+    if (!isFunctionUnavailableError(err)) {
+      throw err;
+    }
+
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified) {
+      throw new BackendCallError('unauthenticated', 'Please sign in with a verified Google account.');
+    }
+
+    try {
+      const settingsSync: Record<string, unknown> = {};
+      if (cleanPharmacyPatch.invoicePrefix !== undefined) settingsSync.invoicePrefix = cleanPharmacyPatch.invoicePrefix;
+      if (cleanPharmacyPatch.roundOffBill !== undefined) settingsSync.roundOffBill = cleanPharmacyPatch.roundOffBill;
+      if (cleanPharmacyPatch.requireScheduleHDetails !== undefined) {
+        settingsSync.requireScheduleHDetails = cleanPharmacyPatch.requireScheduleHDetails;
+      }
+      if (cleanPharmacyPatch.retentionNote !== undefined) settingsSync.retentionNote = cleanPharmacyPatch.retentionNote;
+      if (cleanPharmacyPatch.invoiceBranding !== undefined) {
+        settingsSync.invoiceBranding = cleanPharmacyPatch.invoiceBranding;
+      }
+
+      if (Object.keys(settingsSync).length > 0) {
+        await ensureSettingsDocExistsForFallback(
+          pharmacyId,
+          user.uid,
+          typeof cleanPharmacyPatch.invoicePrefix === 'string'
+            ? cleanPharmacyPatch.invoicePrefix
+            : undefined
+        );
+      }
+
+      const now = serverTimestamp();
+      const wb = writeBatch(db);
+      wb.update(doc(db, 'pharmacies', pharmacyId), {
+        ...cleanPharmacyPatch,
+        updatedAt: now,
+      });
+
+      if (Object.keys(settingsSync).length > 0) {
+        wb.update(doc(db, 'settings', pharmacyId), {
+          ...settingsSync,
+          updatedAt: now,
+          updatedByUid: user.uid,
+        });
+      }
+
+      const auditSummary: Record<string, unknown> = {
+        updatedFieldCount: Object.keys(cleanPharmacyPatch).length,
+        hasBrandingUpdate: cleanPharmacyPatch.invoiceBranding !== undefined,
+      };
+      if (cleanPharmacyPatch.invoicePrefix !== undefined) {
+        auditSummary.invoicePrefix = cleanPharmacyPatch.invoicePrefix;
+      }
+      if (cleanPharmacyPatch.roundOffBill !== undefined) {
+        auditSummary.roundOffBill = cleanPharmacyPatch.roundOffBill;
+      }
+      if (cleanPharmacyPatch.requireScheduleHDetails !== undefined) {
+        auditSummary.requireScheduleHDetails = cleanPharmacyPatch.requireScheduleHDetails;
+      }
+
+      wb.set(doc(collection(db, 'auditLogs')), {
+        pharmacyId,
+        actorUid: user.uid,
+        action: 'update_pharmacy',
+        entityType: 'pharmacy',
+        entityId: pharmacyId,
+        after: auditSummary,
+        createdAt: now,
+      });
+
+      await wb.commit();
+      return { success: true };
+    } catch (fallbackErr) {
+      throw await mapFallbackWriteError(
+        fallbackErr,
+        'pharmacy profile',
+        pharmacyId,
+        user.uid,
+        user.email,
+        false,
+        'pharmacy_profile_batch'
+      );
+    }
+  }
+}
+
+export async function saveInvoiceBrandingRemote(
+  pharmacyId: string,
+  branding: InvoiceBranding
+): Promise<{ success: boolean; invoiceBranding: InvoiceBranding }> {
+  const cleanBranding = sanitizeInvoiceBrandingInput(branding);
+  try {
+    await callBackend<Record<string, unknown>, { success: boolean }>(
+      'updatePharmacy',
+      { pharmacyId, invoiceBranding: cleanBranding },
+      { silent: true }
+    );
+    return { success: true, invoiceBranding: cleanBranding };
+  } catch (err) {
+    if (!isFunctionUnavailableError(err)) {
+      throw err;
+    }
+
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified) {
+      throw new BackendCallError('unauthenticated', 'Please sign in with a verified Google account.');
+    }
+
+    let stage = 'settings_sync';
+    let settingsReady = false;
+    try {
+      await ensureSettingsDocExistsForFallback(pharmacyId, user.uid);
+      settingsReady = true;
+    } catch (settingsErr) {
+      const settingsCode = String((settingsErr as any)?.code || '');
+      if (!settingsCode.includes('permission-denied')) {
+        throw await mapFallbackWriteError(
+          settingsErr,
+          'invoice branding',
+          pharmacyId,
+          user.uid,
+          user.email,
+          false,
+          'settings_sync'
+        );
+      }
+      stage = 'pharmacy_update_only';
+    }
+
+    if (settingsReady) {
+      try {
+        stage = 'branding_batch';
+        const now = serverTimestamp();
+        const wb = writeBatch(db);
+        wb.update(doc(db, 'pharmacies', pharmacyId), {
+          invoiceBranding: cleanBranding,
+          updatedAt: now,
+        });
+        wb.update(doc(db, 'settings', pharmacyId), {
+          invoiceBranding: cleanBranding,
+          updatedAt: now,
+          updatedByUid: user.uid,
+        });
+        wb.set(doc(collection(db, 'auditLogs')), {
+          pharmacyId,
+          actorUid: user.uid,
+          action: 'update_pharmacy',
+          entityType: 'pharmacy',
+          entityId: pharmacyId,
+          after: {
+            updatedFieldCount: 1,
+            hasBrandingUpdate: true,
+          },
+          createdAt: now,
+        });
+        await wb.commit();
+        return { success: true, invoiceBranding: cleanBranding };
+      } catch (batchErr) {
+        const batchCode = String((batchErr as any)?.code || '');
+        if (!batchCode.includes('permission-denied')) {
+          throw await mapFallbackWriteError(
+            batchErr,
+            'invoice branding',
+            pharmacyId,
+            user.uid,
+            user.email,
+            false,
+            'branding_batch'
+          );
+        }
+        stage = 'pharmacy_update_only';
+      }
+    }
+
+    // Secondary fallback: update canonical pharmacies/{pharmacyId} directly (still strictly
+    // enforced by firestore.rules isOwner + isNonSuspendedPharmacyDoc + isValidOwnerPharmacyProfileUpdate).
+    try {
+      await updateDoc(doc(db, 'pharmacies', pharmacyId), {
+        invoiceBranding: cleanBranding,
+        updatedAt: serverTimestamp(),
+      });
+      return { success: true, invoiceBranding: cleanBranding };
+    } catch (fallbackErr) {
+      throw await mapFallbackWriteError(
+        fallbackErr,
+        'invoice branding',
+        pharmacyId,
+        user.uid,
+        user.email,
+        false,
+        stage
+      );
+    }
+  }
 }
 
 export async function updatePharmacySettingsRemote(
   payload: UpdatePharmacySettingsPayload
 ): Promise<{ success: boolean }> {
-  return callBackend<UpdatePharmacySettingsPayload, { success: boolean }>(
-    'updatePharmacySettings',
-    payload
-  );
+  const cleanPayload: UpdatePharmacySettingsPayload = { pharmacyId: payload.pharmacyId };
+  if (payload.invoicePrefix !== undefined) {
+    cleanPayload.invoicePrefix = String(payload.invoicePrefix).trim().toUpperCase();
+  }
+  if (payload.roundOffBill !== undefined) cleanPayload.roundOffBill = Boolean(payload.roundOffBill);
+  if (payload.requireScheduleHDetails !== undefined) {
+    cleanPayload.requireScheduleHDetails = Boolean(payload.requireScheduleHDetails);
+  }
+  if (payload.lowStockDefaultThreshold !== undefined) {
+    cleanPayload.lowStockDefaultThreshold = Math.round(Number(payload.lowStockDefaultThreshold));
+  }
+  if (payload.expiryAlertDays !== undefined) {
+    cleanPayload.expiryAlertDays = Math.round(Number(payload.expiryAlertDays));
+  }
+  if (payload.enableBranches !== undefined) cleanPayload.enableBranches = Boolean(payload.enableBranches);
+  if (payload.defaultBranchId !== undefined) {
+    cleanPayload.defaultBranchId = payload.defaultBranchId ? String(payload.defaultBranchId).trim() : null;
+  }
+  if (payload.retentionNote !== undefined) {
+    cleanPayload.retentionNote = String(payload.retentionNote).trim().slice(0, 500);
+  }
+  if (payload.invoiceBranding !== undefined) {
+    cleanPayload.invoiceBranding = sanitizeInvoiceBrandingInput(payload.invoiceBranding);
+  }
+  if (payload.taxClassificationRules !== undefined) {
+    cleanPayload.taxClassificationRules = payload.taxClassificationRules.slice(0, 50);
+  }
+  if (payload.defaultSupplyState !== undefined) {
+    cleanPayload.defaultSupplyState = payload.defaultSupplyState
+      ? String(payload.defaultSupplyState).trim().slice(0, 60) || null
+      : null;
+  }
+  if (payload.udhaarEnabled !== undefined) cleanPayload.udhaarEnabled = Boolean(payload.udhaarEnabled);
+  if (payload.allowNewCreditSales !== undefined) {
+    cleanPayload.allowNewCreditSales = Boolean(payload.allowNewCreditSales);
+  }
+  if (payload.defaultCreditLimitPaise !== undefined) {
+    if (payload.defaultCreditLimitPaise === null) {
+      cleanPayload.defaultCreditLimitPaise = null;
+    } else {
+      const n = Number(payload.defaultCreditLimitPaise);
+      if (Number.isFinite(n)) {
+        cleanPayload.defaultCreditLimitPaise = Math.max(0, Math.round(n));
+      }
+    }
+  }
+  if (payload.defaultCreditPeriodDays !== undefined) {
+    if (payload.defaultCreditPeriodDays === null) {
+      cleanPayload.defaultCreditPeriodDays = null;
+    } else {
+      const n = Number(payload.defaultCreditPeriodDays);
+      if (Number.isFinite(n)) {
+        cleanPayload.defaultCreditPeriodDays = Math.min(365, Math.max(0, Math.round(n)));
+      }
+    }
+  }
+
+  try {
+    return await callBackend<UpdatePharmacySettingsPayload, { success: boolean }>(
+      'updatePharmacySettings',
+      cleanPayload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (!isFunctionUnavailableError(err)) {
+      throw err;
+    }
+
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified) {
+      throw new BackendCallError('unauthenticated', 'Please sign in with a verified Google account.');
+    }
+
+    try {
+      const { pharmacyId, ...settingsFields } = cleanPayload;
+      if (Object.keys(settingsFields).length === 0) {
+        return { success: true };
+      }
+
+      if (settingsFields.udhaarEnabled === false) {
+        settingsFields.allowNewCreditSales = false;
+      }
+
+      await ensureSettingsDocExistsForFallback(
+        pharmacyId,
+        user.uid,
+        settingsFields.invoicePrefix
+      );
+
+      const now = serverTimestamp();
+      const wb = writeBatch(db);
+      wb.update(doc(db, 'settings', pharmacyId), {
+        ...settingsFields,
+        updatedAt: now,
+        updatedByUid: user.uid,
+      });
+
+      const pharmacySync: Record<string, unknown> = {};
+      if (settingsFields.invoicePrefix !== undefined) pharmacySync.invoicePrefix = settingsFields.invoicePrefix;
+      if (settingsFields.roundOffBill !== undefined) pharmacySync.roundOffBill = settingsFields.roundOffBill;
+      if (settingsFields.requireScheduleHDetails !== undefined) {
+        pharmacySync.requireScheduleHDetails = settingsFields.requireScheduleHDetails;
+      }
+      if (settingsFields.retentionNote !== undefined) pharmacySync.retentionNote = settingsFields.retentionNote;
+      if (settingsFields.invoiceBranding !== undefined) {
+        pharmacySync.invoiceBranding = settingsFields.invoiceBranding;
+      }
+      if (Object.keys(pharmacySync).length > 0) {
+        wb.update(doc(db, 'pharmacies', pharmacyId), {
+          ...pharmacySync,
+          updatedAt: now,
+        });
+      }
+
+      wb.set(doc(collection(db, 'auditLogs')), {
+        pharmacyId,
+        actorUid: user.uid,
+        action: 'update_pharmacy_settings',
+        entityType: 'settings',
+        entityId: pharmacyId,
+        after: {
+          updatedFieldCount: Object.keys(settingsFields).length,
+          ...(settingsFields.udhaarEnabled !== undefined
+            ? { udhaarEnabled: settingsFields.udhaarEnabled }
+            : {}),
+          ...(settingsFields.enableBranches !== undefined
+            ? { enableBranches: settingsFields.enableBranches }
+            : {}),
+        },
+        createdAt: now,
+      });
+
+      await wb.commit();
+      return { success: true };
+    } catch (fallbackErr) {
+      throw await mapFallbackWriteError(
+        fallbackErr,
+        'pharmacy settings',
+        payload.pharmacyId,
+        user.uid,
+        user.email,
+        false
+      );
+    }
+  }
 }
 
 export async function saveGeneralCategoriesRemote(params: {
@@ -504,10 +1015,21 @@ export async function saveGeneralCategoriesRemote(params: {
 export async function upsertBranchRemote(
   payload: UpsertBranchPayload
 ): Promise<{ success: boolean; branchId: string }> {
-  return callBackend<UpsertBranchPayload, { success: boolean; branchId: string }>(
-    'upsertBranch',
-    payload
-  );
+  try {
+    return await callBackend<UpsertBranchPayload, { success: boolean; branchId: string }>(
+      'upsertBranch',
+      payload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Creating or editing branches requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function runBranchMigrationRemote(payload: {
@@ -522,7 +1044,17 @@ export async function runBranchMigrationRemote(payload: {
   defaultBranchId?: string;
   counts: Record<string, number>;
 }> {
-  return callBackend<typeof payload, any>('runBranchMigration', payload);
+  try {
+    return await callBackend<typeof payload, any>('runBranchMigration', payload, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Running branch data migration requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function adjustCustomerUdhaarRemote(payload: {
@@ -536,8 +1068,19 @@ export async function adjustCustomerUdhaarRemote(payload: {
   referenceNumber?: string | null;
   idempotencyKey: string;
 }): Promise<{ success: boolean; entryId: string; newCreditBalancePaise: number }> {
-  return callBackend<typeof payload, { success: boolean; entryId: string; newCreditBalancePaise: number }>(
-    'adjustCustomerUdhaar',
-    payload
-  );
+  try {
+    return await callBackend<typeof payload, { success: boolean; entryId: string; newCreditBalancePaise: number }>(
+      'adjustCustomerUdhaar',
+      payload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Manual Udhaar ledger adjustments require the deployed Cloud Functions backend, which is not active on this Starter Tier environment. Record customer payments or credit returns instead.'
+      );
+    }
+    throw err;
+  }
 }

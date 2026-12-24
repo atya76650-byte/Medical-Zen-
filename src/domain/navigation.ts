@@ -7,11 +7,13 @@ export type NavDestinationId =
   | 'pos'
   | 'inventory'
   | 'sales'
+  | 'customers'
   | 'purchases'
   | 'alerts'
   | 'catalogue'
   | 'scheduleH'
   | 'reports'
+  | 'zenshield'
   | 'billing'
   | 'settings'
   | 'admin';
@@ -29,11 +31,13 @@ const ALL_DESTINATIONS: NavDestination[] = [
   { id: 'home', path: '/', labelKey: 'nav.home', end: true, group: 'counter' },
   { id: 'pos', path: '/pos', labelKey: 'nav.pos', shortLabelKey: 'nav.posShort', group: 'counter' },
   { id: 'sales', path: '/sales', labelKey: 'nav.sales', shortLabelKey: 'nav.salesShort', group: 'counter' },
+  { id: 'customers', path: '/sales?tab=customers', labelKey: 'nav.customers', shortLabelKey: 'nav.customersShort', group: 'counter' },
   { id: 'catalogue', path: '/catalogue', labelKey: 'nav.catalogue', group: 'counter' },
   { id: 'inventory', path: '/inventory', labelKey: 'nav.inventory', group: 'stock' },
   { id: 'purchases', path: '/purchases', labelKey: 'nav.purchases', group: 'stock' },
   { id: 'alerts', path: '/alerts', labelKey: 'nav.alerts', group: 'stock' },
   { id: 'scheduleH', path: '/schedule-h-register', labelKey: 'nav.scheduleH', group: 'compliance' },
+  { id: 'zenshield', path: '/zenshield', labelKey: 'nav.zenshield', group: 'compliance' },
   { id: 'reports', path: '/reports', labelKey: 'nav.reports', group: 'compliance' },
   { id: 'billing', path: '/billing', labelKey: 'nav.billing', group: 'compliance' },
   { id: 'settings', path: '/settings', labelKey: 'nav.settings', group: 'compliance' },

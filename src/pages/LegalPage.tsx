@@ -58,7 +58,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({ document }) => {
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-slate-900">1. Account &amp; Pharmacy Information</h2>
                 <p>
-                  When you register with Medical Zen using Google Sign-In or email and password, we store
+                  When you register with Medical Zen using Google Sign-In, we store
                   your verified authentication identifier (UID), email address, display name, and the
                   pharmacy details you submit during onboarding (pharmacy name, contact phone, business
                   address, state, PIN code, and optional GSTIN and drug licence number).
@@ -78,9 +78,9 @@ export const LegalPage: React.FC<LegalPageProps> = ({ document }) => {
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-slate-900">3. Security &amp; Credentials</h2>
                 <p>
-                  Passwords are handled directly by Firebase Authentication and are never stored in
-                  application databases or logs. Protected API requests require verified session tokens,
-                  and browser preferences are scoped per project, database, and signed-in account.
+                  Sign-in is handled directly through Google Authentication and Firebase Authentication.
+                  Protected API requests require verified session tokens, and browser preferences are
+                  scoped per project, database, and signed-in account.
                 </p>
               </section>
 

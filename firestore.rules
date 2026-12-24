@@ -187,6 +187,17 @@ service cloud.firestore {
         && isOperationalSubscriptionData(get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data);
     }
 
+    function isNonSuspendedPharmacyDoc(ph) {
+      return !('subscriptionStatus' in ph)
+        || ph.subscriptionStatus == null
+        || ph.subscriptionStatus != 'suspended';
+    }
+
+    function isNonSuspendedPharmacy(pharmacyId) {
+      return exists(/databases/$(database)/documents/pharmacies/$(pharmacyId))
+        && isNonSuspendedPharmacyDoc(get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data);
+    }
+
     function isValidNewProduct(data, productId) {
       return data.keys().hasAll([
           'productId',
@@ -505,9 +516,13 @@ service cloud.firestore {
           'general_categories_updated',
           'confirm_product_packaging',
           'inventory_adjustment_approved',
-          'inventory_adjustment_rejected'
+          'inventory_adjustment_rejected',
+          'update_pharmacy',
+          'update_pharmacy_settings',
+          'record_operating_expense',
+          'void_operating_expense'
         ]
-        && data.entityType is string && data.entityType in ['product', 'batch', 'sale', 'category', 'adjustment_request']
+        && data.entityType is string && data.entityType in ['product', 'batch', 'sale', 'category', 'adjustment_request', 'pharmacy', 'settings', 'operating_expense']
         && isValidId(data.entityId)
         && (!('before' in data) || (data.before is map && data.before.size() <= 10))
         && (!('after' in data) || (data.after is map && data.after.size() <= 10))
@@ -940,6 +955,103 @@ service cloud.firestore {
         && nextData.updatedAt == request.time;
     }
 
+    function isValidInvoiceBrandingMap(branding) {
+      return branding is map
+        && branding.keys().hasOnly([
+          'tagline',
+          'headerNote',
+          'footerNote',
+          'termsAndConditions',
+          'showGstin',
+          'showDrugLicence',
+          'defaultPrintFormat'
+        ])
+        && (!('tagline' in branding) || (branding.tagline is string && branding.tagline.size() <= 120))
+        && (!('headerNote' in branding) || (branding.headerNote is string && branding.headerNote.size() <= 240))
+        && (!('footerNote' in branding) || (branding.footerNote is string && branding.footerNote.size() <= 240))
+        && (!('termsAndConditions' in branding) || (branding.termsAndConditions is string && branding.termsAndConditions.size() <= 500))
+        && (!('showGstin' in branding) || branding.showGstin is bool)
+        && (!('showDrugLicence' in branding) || branding.showDrugLicence is bool)
+        && (!('defaultPrintFormat' in branding) || (branding.defaultPrintFormat is string && branding.defaultPrintFormat in ['a4', 'thermal80']));
+    }
+
+    function isValidOwnerPharmacyProfileUpdate(nextData, prevData) {
+      return (!('pharmacyId' in prevData) || (('pharmacyId' in nextData) && nextData.pharmacyId == prevData.pharmacyId))
+        && (!('ownerUid' in prevData) || nextData.ownerUid == prevData.ownerUid)
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'name',
+          'addressLine',
+          'city',
+          'state',
+          'pincode',
+          'phone',
+          'gstin',
+          'drugLicenceNo',
+          'invoicePrefix',
+          'roundOffBill',
+          'requireScheduleHDetails',
+          'retentionNote',
+          'invoiceBranding',
+          'updatedAt'
+        ])
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['name']) || (nextData.name is string && nextData.name.size() >= 2 && nextData.name.size() <= 100))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['addressLine']) || (nextData.addressLine is string && nextData.addressLine.size() >= 3 && nextData.addressLine.size() <= 200))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['city']) || (nextData.city is string && nextData.city.size() >= 2 && nextData.city.size() <= 50))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['state']) || (nextData.state is string && nextData.state.size() >= 2 && nextData.state.size() <= 50))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['pincode']) || (nextData.pincode is string && nextData.pincode.matches('^[1-9][0-9]{5}$')))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['phone']) || (nextData.phone is string && nextData.phone.size() >= 10 && nextData.phone.size() <= 15))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['gstin']) || nextData.gstin == null || (nextData.gstin is string && nextData.gstin.matches('^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$')))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['drugLicenceNo']) || nextData.drugLicenceNo == null || (nextData.drugLicenceNo is string && nextData.drugLicenceNo.size() <= 50))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['invoicePrefix']) || (nextData.invoicePrefix is string && nextData.invoicePrefix.matches('^[A-Z]{2,6}$')))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['roundOffBill']) || nextData.roundOffBill is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['requireScheduleHDetails']) || nextData.requireScheduleHDetails is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['retentionNote']) || (nextData.retentionNote is string && nextData.retentionNote.size() <= 500))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['invoiceBranding']) || isValidInvoiceBrandingMap(nextData.invoiceBranding))
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidOwnerSettingsUpdate(nextData, prevData) {
+      return (!('pharmacyId' in prevData) || (('pharmacyId' in nextData) && nextData.pharmacyId == prevData.pharmacyId))
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'generalItemCategories',
+          'invoicePrefix',
+          'roundOffBill',
+          'requireScheduleHDetails',
+          'lowStockDefaultThreshold',
+          'expiryAlertDays',
+          'enableBranches',
+          'defaultBranchId',
+          'retentionNote',
+          'invoiceBranding',
+          'taxClassificationRules',
+          'defaultSupplyState',
+          'udhaarEnabled',
+          'allowNewCreditSales',
+          'defaultCreditLimitPaise',
+          'defaultCreditPeriodDays',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['generalItemCategories']) || (nextData.generalItemCategories is list && nextData.generalItemCategories.size() >= 1 && nextData.generalItemCategories.size() <= 50))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['invoicePrefix']) || (nextData.invoicePrefix is string && nextData.invoicePrefix.matches('^[A-Z]{2,6}$')))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['roundOffBill']) || nextData.roundOffBill is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['requireScheduleHDetails']) || nextData.requireScheduleHDetails is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['lowStockDefaultThreshold']) || (nextData.lowStockDefaultThreshold is int && nextData.lowStockDefaultThreshold >= 0 && nextData.lowStockDefaultThreshold <= 10000))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['expiryAlertDays']) || (nextData.expiryAlertDays is int && nextData.expiryAlertDays >= 7 && nextData.expiryAlertDays <= 365))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['enableBranches']) || nextData.enableBranches is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['defaultBranchId']) || nextData.defaultBranchId == null || (nextData.defaultBranchId is string && nextData.defaultBranchId.size() >= 1 && nextData.defaultBranchId.size() <= 128))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['retentionNote']) || (nextData.retentionNote is string && nextData.retentionNote.size() <= 500))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['invoiceBranding']) || isValidInvoiceBrandingMap(nextData.invoiceBranding))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['taxClassificationRules']) || nextData.taxClassificationRules == null || (nextData.taxClassificationRules is list && nextData.taxClassificationRules.size() <= 50))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['defaultSupplyState']) || nextData.defaultSupplyState == null || (nextData.defaultSupplyState is string && nextData.defaultSupplyState.size() <= 60))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['udhaarEnabled']) || nextData.udhaarEnabled is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['allowNewCreditSales']) || nextData.allowNewCreditSales is bool)
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['defaultCreditLimitPaise']) || nextData.defaultCreditLimitPaise == null || (nextData.defaultCreditLimitPaise is int && nextData.defaultCreditLimitPaise >= 0))
+        && (!nextData.diff(prevData).affectedKeys().hasAny(['defaultCreditPeriodDays']) || nextData.defaultCreditPeriodDays == null || (nextData.defaultCreditPeriodDays is int && nextData.defaultCreditPeriodDays >= 0 && nextData.defaultCreditPeriodDays <= 365))
+        && nextData.updatedAt == request.time
+        && nextData.updatedByUid == request.auth.uid;
+    }
+
     function isValidSaleCreditSettlementUpdate(nextData, prevData) {
       return nextData.pharmacyId == prevData.pharmacyId
         && nextData.saleId == prevData.saleId
@@ -1014,16 +1126,141 @@ service cloud.firestore {
         );
     }
 
+    function isValidPharmacyExpenseSeqBump(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && (!('ownerUid' in prevData) || nextData.ownerUid == prevData.ownerUid)
+        && nextData.diff(prevData).affectedKeys().hasOnly(['nextExpenseSeq', 'updatedAt'])
+        && nextData.nextExpenseSeq is int
+        && nextData.nextExpenseSeq >= 2
+        && nextData.nextExpenseSeq <= 1000000000
+        && (
+          (!('nextExpenseSeq' in prevData) || prevData.nextExpenseSeq == null || prevData.nextExpenseSeq == 0)
+            ? nextData.nextExpenseSeq == 2
+            : (prevData.nextExpenseSeq is int && nextData.nextExpenseSeq == prevData.nextExpenseSeq + 1)
+        )
+        && nextData.updatedAt == request.time;
+    }
+
+    function isValidNextExpenseSeqForCreate(pharmacyId) {
+      return getAfter(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.nextExpenseSeq
+        == (
+          (
+            ('nextExpenseSeq' in get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data)
+            && get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.nextExpenseSeq is int
+            && get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.nextExpenseSeq >= 1
+          )
+            ? get(/databases/$(database)/documents/pharmacies/$(pharmacyId)).data.nextExpenseSeq + 1
+            : 2
+        );
+    }
+
+    function isValidNewOperatingExpense(data, expenseId) {
+      return data.keys().hasAll([
+          'expenseId',
+          'pharmacyId',
+          'expenseDate',
+          'category',
+          'description',
+          'amountPaise',
+          'paymentMode',
+          'voucherNumber',
+          'status',
+          'idempotencyKey',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.keys().hasOnly([
+          'expenseId',
+          'pharmacyId',
+          'branchId',
+          'expenseDate',
+          'category',
+          'description',
+          'vendorName',
+          'amountPaise',
+          'paymentMode',
+          'referenceNo',
+          'voucherNumber',
+          'status',
+          'voidReason',
+          'idempotencyKey',
+          'createdAt',
+          'updatedAt',
+          'createdByUid'
+        ])
+        && data.expenseId == expenseId
+        && isValidId(data.pharmacyId)
+        && expenseId == (data.pharmacyId + '_' + data.idempotencyKey)
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && isBranchValidForPharmacySettings(data.pharmacyId, ('branchId' in data) ? data.branchId : null)
+        && data.expenseDate is string && data.expenseDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.category is string && data.category in ['rent', 'salaries', 'utilities', 'logistics', 'maintenance', 'software', 'marketing', 'misc']
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 200
+        && (!('vendorName' in data) || data.vendorName == null || (data.vendorName is string && data.vendorName.size() <= 120))
+        && data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 1000000000
+        && data.paymentMode is string && data.paymentMode in ['cash', 'upi', 'card', 'bank_transfer']
+        && (!('referenceNo' in data) || data.referenceNo == null || (data.referenceNo is string && data.referenceNo.size() <= 80))
+        && data.voucherNumber is string && data.voucherNumber.size() >= 3 && data.voucherNumber.size() <= 64
+        && data.status == 'active'
+        && (!('voidReason' in data) || data.voidReason == null)
+        && data.idempotencyKey is string && data.idempotencyKey.matches('^[a-zA-Z0-9_\\-]{8,128}$')
+        && data.createdByUid == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOperatingExpenseVoidUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.expenseId == prevData.expenseId
+        && prevData.status == 'active'
+        && nextData.diff(prevData).affectedKeys().hasOnly(['status', 'voidReason', 'updatedAt'])
+        && nextData.status == 'voided'
+        && nextData.voidReason is string
+        && nextData.voidReason.size() >= 3
+        && nextData.voidReason.size() <= 200
+        && nextData.updatedAt == request.time;
+    }
+
+    function isLinkedNewSalesReturn(returnId, prevData) {
+      return returnId is string
+        && isValidId(returnId)
+        && !exists(/databases/$(database)/documents/returns/$(returnId))
+        && existsAfter(/databases/$(database)/documents/returns/$(returnId))
+        && getAfter(/databases/$(database)/documents/returns/$(returnId)).data.pharmacyId == prevData.pharmacyId
+        && getAfter(/databases/$(database)/documents/returns/$(returnId)).data.type == 'sales_return'
+        && getAfter(/databases/$(database)/documents/returns/$(returnId)).data.referenceId == prevData.saleId
+        && getAfter(/databases/$(database)/documents/returns/$(returnId)).data.createdByUid == request.auth.uid;
+    }
+
+    function isValidSaleReturnMarkerUpdate(nextData, prevData) {
+      return nextData.pharmacyId == prevData.pharmacyId
+        && nextData.saleId == prevData.saleId
+        && ('status' in prevData && prevData.status == 'completed')
+        && nextData.diff(prevData).affectedKeys().hasOnly([
+          'hasReturns',
+          'lastReturnId',
+          'updatedAt'
+        ])
+        && nextData.hasReturns == true
+        && isLinkedNewSalesReturn(nextData.lastReturnId, prevData)
+        && nextData.updatedAt == request.time;
+    }
+
     function isValidSaleReturnCreditUpdate(nextData, prevData) {
       return nextData.pharmacyId == prevData.pharmacyId
         && nextData.saleId == prevData.saleId
         && ('status' in prevData && prevData.status == 'completed')
         && nextData.diff(prevData).affectedKeys().hasOnly([
+          'hasReturns',
+          'lastReturnId',
           'creditRemainingPaise',
           'paymentStatus',
           'creditSettledAt',
           'updatedAt'
         ])
+        && nextData.hasReturns == true
+        && isLinkedNewSalesReturn(nextData.lastReturnId, prevData)
         && nextData.creditRemainingPaise is int
         && nextData.creditRemainingPaise >= 0
         && nextData.creditRemainingPaise < (
@@ -1106,6 +1343,7 @@ service cloud.firestore {
       return nextData.pharmacyId == prevData.pharmacyId
         && nextData.saleId == prevData.saleId
         && ('status' in prevData && prevData.status == 'completed')
+        && (!('hasReturns' in prevData) || prevData.hasReturns != true)
         && nextData.diff(prevData).affectedKeys().hasOnly([
           'status',
           'paymentStatus',
@@ -2998,6 +3236,8 @@ service cloud.firestore {
         || (isMember(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyInvoiceSeqBump(incoming(), existing()))
         || (isOwner(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyReceiptSeqBump(incoming(), existing()))
         || (isOwner(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyReturnSeqBump(incoming(), existing()))
+        || (isOwner(pharmacyId) && isOperationalPharmacy(pharmacyId) && isValidPharmacyExpenseSeqBump(incoming(), existing()))
+        || (isOwner(pharmacyId) && isNonSuspendedPharmacyDoc(existing()) && isValidOwnerPharmacyProfileUpdate(incoming(), existing()))
       );
       allow delete: if false;
 
@@ -3207,6 +3447,7 @@ service cloud.firestore {
         && (
           isValidSaleCreditSettlementUpdate(incoming(), existing())
           || isValidSaleReturnCreditUpdate(incoming(), existing())
+          || isValidSaleReturnMarkerUpdate(incoming(), existing())
           || isValidSaleCancelUpdate(incoming(), existing())
         );
       allow delete: if false;
@@ -3518,20 +3759,29 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(pharmacyId)
         && isOwner(pharmacyId)
-        && isOperationalPharmacy(pharmacyId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['generalItemCategories', 'updatedAt', 'updatedByUid'])
-        && incoming().generalItemCategories is list
-        && incoming().generalItemCategories.size() >= 1
-        && incoming().generalItemCategories.size() <= 50
-        && incoming().updatedAt == request.time
-        && incoming().updatedByUid == request.auth.uid;
+        && isNonSuspendedPharmacy(pharmacyId)
+        && isValidOwnerSettingsUpdate(incoming(), existing());
       allow list, delete: if false;
     }
 
     match /operatingExpenses/{expenseId} {
-      allow get: if isValidId(expenseId) && isOwnerOrPharmacist(resource.data.pharmacyId);
+      allow get: if isValidId(expenseId) && isSignedIn() && (
+        (resource == null && expenseId.matches('^[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]{8,128}$'))
+        || (resource != null && isOwnerOrPharmacist(resource.data.pharmacyId))
+      );
       allow list: if isOwnerOrPharmacist(resource.data.pharmacyId);
-      allow write: if false;
+      allow create: if isSignedIn()
+        && isValidId(expenseId)
+        && isOwner(incoming().pharmacyId)
+        && isOperationalPharmacy(incoming().pharmacyId)
+        && isValidNewOperatingExpense(incoming(), expenseId)
+        && isValidNextExpenseSeqForCreate(incoming().pharmacyId);
+      allow update: if isSignedIn()
+        && isValidId(expenseId)
+        && isOwner(existing().pharmacyId)
+        && isOperationalPharmacy(existing().pharmacyId)
+        && isValidOperatingExpenseVoidUpdate(incoming(), existing());
+      allow delete: if false;
     }
 
     match /barcodeCache/{barcode} {

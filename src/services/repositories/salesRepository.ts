@@ -74,8 +74,69 @@ import {
   type CancelSaleSnapshot,
 } from '../../domain/cancelSalePlan.ts';
 import { BackendCallError, callBackend } from '../functionsClient.ts';
-import { subscribeQuery, type FirestoreSyncError } from './firestoreUtils.ts';
+import {
+  fetchAllPaginatedDocs,
+  subscribeAllByPharmacy,
+  type FirestoreSyncError,
+} from './firestoreUtils.ts';
+import { compareByFieldWithIdTieBreak } from '../../domain/pagination.ts';
+import { getCanonicalMembershipId } from '../../domain/canonicalOwner.ts';
+import { diagnosePharmacyFirestoreWriteBlock } from '../../domain/subscription.ts';
 import { assertGeneralItemSellable } from './generalItemsRepository.ts';
+
+async function mapSalesFirestorePermissionError(params: {
+  actionLabel: string;
+  pharmacyId?: string | null;
+  uid: string;
+  email?: string | null;
+  rawPharmacy?: Record<string, unknown> | null;
+  rawMembership?: Record<string, unknown> | null;
+}): Promise<BackendCallError> {
+  const { actionLabel, pharmacyId, uid, email } = params;
+  let rawPharmacy = params.rawPharmacy;
+  let rawMembership = params.rawMembership;
+
+  if ((rawPharmacy === undefined || rawMembership === undefined) && pharmacyId) {
+    try {
+      const [pSnap, mSnap] = await Promise.all([
+        rawPharmacy === undefined ? getDoc(doc(db, 'pharmacies', pharmacyId)) : Promise.resolve(null),
+        rawMembership === undefined
+          ? getDoc(doc(db, 'memberships', getCanonicalMembershipId(pharmacyId, uid)))
+          : Promise.resolve(null),
+      ]);
+      if (rawPharmacy === undefined && pSnap) {
+        rawPharmacy = pSnap.exists() ? (pSnap.data() as Record<string, unknown>) : null;
+      }
+      if (rawMembership === undefined && mSnap) {
+        rawMembership = mSnap.exists() ? (mSnap.data() as Record<string, unknown>) : null;
+      }
+    } catch {
+      return new BackendCallError(
+        'permission-denied',
+        `Permission denied while saving ${actionLabel}. Confirm this account is the active Pharmacy Owner (ownerUid/ownerEmail match) with an active, unexpired subscription.`
+      );
+    }
+  }
+
+  if (rawPharmacy !== undefined || rawMembership !== undefined) {
+    return new BackendCallError(
+      'permission-denied',
+      diagnosePharmacyFirestoreWriteBlock({
+        actionLabel,
+        actorUid: uid,
+        actorEmail: email ?? null,
+        rawPharmacy: rawPharmacy ?? null,
+        rawMembership: rawMembership ?? null,
+        requireOperationalPlan: true,
+      })
+    );
+  }
+
+  return new BackendCallError(
+    'permission-denied',
+    `Permission denied while saving ${actionLabel}. Confirm this account is the active Pharmacy Owner (ownerUid/ownerEmail match) with an active, unexpired subscription.`
+  );
+}
 
 export interface PostSalePayload {
   pharmacyId: string;
@@ -179,16 +240,19 @@ export function subscribeSales(
   onData: (sales: Sale[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'sales'), where('pharmacyId', '==', pharmacyId), limit(300));
-  return subscribeQuery<Sale & Record<string, unknown>>(
-    q,
-    `sales?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<Sale & Record<string, unknown>>(
+    'sales',
+    pharmacyId,
     'saleId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 300,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.saleId, 'desc')
+        ),
+    }
   );
 }
 
@@ -197,16 +261,19 @@ export function subscribeCustomers(
   onData: (customers: Customer[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'customers'), where('pharmacyId', '==', pharmacyId), limit(500));
-  return subscribeQuery<Customer & Record<string, unknown>>(
-    q,
-    `customers?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<Customer & Record<string, unknown>>(
+    'customers',
+    pharmacyId,
     'customerId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => a.name.localeCompare(b.name));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.name || '', (x) => x.customerId, 'asc')
+        ),
+    }
   );
 }
 
@@ -215,20 +282,19 @@ export function subscribeCustomerPayments(
   onData: (payments: CustomerPayment[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'customerPayments'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(250)
-  );
-  return subscribeQuery<CustomerPayment & Record<string, unknown>>(
-    q,
-    `customerPayments?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<CustomerPayment & Record<string, unknown>>(
+    'customerPayments',
+    pharmacyId,
     'paymentId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.paymentId, 'desc')
+        ),
+    }
   );
 }
 
@@ -237,20 +303,19 @@ export function subscribeCustomerLedger(
   onData: (entries: CustomerLedgerEntry[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'customerLedger'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(500)
-  );
-  return subscribeQuery<CustomerLedgerEntry & Record<string, unknown>>(
-    q,
-    `customerLedger?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<CustomerLedgerEntry & Record<string, unknown>>(
+    'customerLedger',
+    pharmacyId,
     'entryId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.entryId, 'desc')
+        ),
+    }
   );
 }
 
@@ -259,16 +324,19 @@ export function subscribeReturns(
   onData: (returns: ReturnRecord[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'returns'), where('pharmacyId', '==', pharmacyId), limit(250));
-  return subscribeQuery<ReturnRecord & Record<string, unknown>>(
-    q,
-    `returns?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<ReturnRecord & Record<string, unknown>>(
+    'returns',
+    pharmacyId,
     'returnId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.returnId, 'desc')
+        ),
+    }
   );
 }
 
@@ -277,16 +345,25 @@ export function subscribeHeldBills(
   onData: (bills: HeldBill[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'heldBills'), where('pharmacyId', '==', pharmacyId), limit(100));
-  return subscribeQuery<HeldBill & Record<string, unknown>>(
-    q,
-    `heldBills?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<HeldBill & Record<string, unknown>>(
+    'heldBills',
+    pharmacyId,
     'heldBillId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 100,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(
+            a,
+            b,
+            (x) => x.updatedAt || x.createdAt || '',
+            (x) => x.heldBillId,
+            'desc'
+          )
+        ),
+    }
   );
 }
 
@@ -540,10 +617,12 @@ async function postSaleFirestoreFallback(
     }
     const code = String((err as { code?: unknown })?.code || '');
     if (code.includes('permission-denied')) {
-      throw new BackendCallError(
-        'permission-denied',
-        'Permission denied while posting sale. Ensure your account is an active member with an active subscription (discounts require Owner role).'
-      );
+      throw await mapSalesFirestorePermissionError({
+        actionLabel: 'sale',
+        pharmacyId: payload.pharmacyId,
+        uid: user.uid,
+        email: user.email,
+      });
     }
     throw err;
   }
@@ -606,6 +685,7 @@ async function cancelSaleFirestoreFallback(payload: {
 
   const normalized = normalizeCancelSaleInput(payload);
   const saleRef = doc(db, 'sales', normalized.saleId);
+  let resolvedDiagnosticPharmacyId: string | null = null;
 
   try {
     // Pre-read sale to discover pharmacyId so transaction reads stay strictly scoped
@@ -619,6 +699,7 @@ async function cancelSaleFirestoreFallback(payload: {
     if (!pharmacyId) {
       throw new BackendCallError('failed-precondition', 'Invoice is missing pharmacyId.');
     }
+    resolvedDiagnosticPharmacyId = pharmacyId;
 
     // Reject prior returns even when the paginated UI has not loaded them.
     // This preflight cannot serialize a concurrent return with this transaction.
@@ -841,10 +922,12 @@ async function cancelSaleFirestoreFallback(payload: {
     }
     const code = String((err as { code?: unknown })?.code || '');
     if (code.includes('permission-denied')) {
-      throw new BackendCallError(
-        'permission-denied',
-        'Permission denied while cancelling invoice. Ensure Firestore Rules are deployed and your Pharmacy Owner subscription is active.'
-      );
+      throw await mapSalesFirestorePermissionError({
+        actionLabel: 'sale cancellation',
+        pharmacyId: resolvedDiagnosticPharmacyId,
+        uid: user.uid,
+        email: user.email,
+      });
     }
     throw err;
   }
@@ -886,13 +969,27 @@ function isFunctionUnavailableError(err: unknown): boolean {
 
 export async function revokeShareLinkRemote(saleId: string): Promise<{ success: boolean }> {
   try {
-    return await callBackend<{ saleId: string }, { success: boolean }>('revokeShareLink', { saleId });
+    return await callBackend<{ saleId: string }, { success: boolean }>(
+      'revokeShareLink',
+      { saleId },
+      { silent: true }
+    );
   } catch (err) {
     if (!isFunctionUnavailableError(err)) throw err;
-    await updateDoc(doc(db, 'sales', saleId), {
-      shareExpiresAt: new Date(0).toISOString(),
-    });
-    return { success: true };
+    try {
+      await updateDoc(doc(db, 'sales', saleId), {
+        shareExpiresAt: new Date(0).toISOString(),
+      });
+      return { success: true };
+    } catch (fsErr: any) {
+      if (String(fsErr?.code || '').includes('permission-denied')) {
+        throw new BackendCallError(
+          'unavailable',
+          'Revoking invoice share links requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+        );
+      }
+      throw fsErr;
+    }
   }
 }
 
@@ -900,18 +997,38 @@ export async function rotateShareLinkRemote(
   saleId: string,
   expiryDays?: number
 ): Promise<{ shareToken: string; shareExpiresAt?: string }> {
-  return callBackend<
-    { saleId: string; expiryDays?: number },
-    { shareToken: string; shareExpiresAt?: string }
-  >('rotateShareLink', expiryDays ? { saleId, expiryDays } : { saleId });
+  try {
+    return await callBackend<
+      { saleId: string; expiryDays?: number },
+      { shareToken: string; shareExpiresAt?: string }
+    >('rotateShareLink', expiryDays ? { saleId, expiryDays } : { saleId }, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Rotating invoice share links requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function getSharedInvoiceRemote(token: string): Promise<SharedInvoiceData> {
-  return callBackend<{ token: string }, SharedInvoiceData>(
-    'getSharedInvoice',
-    { token },
-    { allowUnauthenticated: true }
-  );
+  try {
+    return await callBackend<{ token: string }, SharedInvoiceData>(
+      'getSharedInvoice',
+      { token },
+      { allowUnauthenticated: true, silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Public invoice share links require the deployed Cloud Functions backend, which is not active on this Starter Tier environment. Please request a printed or PDF copy directly from the pharmacy.'
+      );
+    }
+    throw err;
+  }
 }
 
 async function upsertCustomerFirestoreFallback(
@@ -1010,10 +1127,12 @@ async function upsertCustomerFirestoreFallback(
     }
     const code = String((err as { code?: unknown })?.code || '');
     if (code.includes('permission-denied')) {
-      throw new BackendCallError(
-        'permission-denied',
-        'Permission denied while saving customer. Verify your active pharmacy membership and subscription.'
-      );
+      throw await mapSalesFirestorePermissionError({
+        actionLabel: 'customer',
+        pharmacyId: normalized.pharmacyId,
+        uid: user.uid,
+        email: user.email,
+      });
     }
     throw err;
   }
@@ -1073,22 +1192,32 @@ async function recordCustomerPaymentFirestoreFallback(
   const paymentId = buildCustomerPaymentDocId(normalized.pharmacyId, normalized.idempotencyKey);
 
   try {
-    // Query candidate open credit sales before runTransaction (web SDK disallows tx.get(query)).
-    const salesSnap = await getDocs(
-      query(
-        collection(db, 'sales'),
+    // Query candidate open credit sales via cursor pagination before runTransaction (web SDK disallows tx.get(query)).
+    const salesPage = await fetchAllPaginatedDocs<Sale & Record<string, unknown>>(
+      'sales',
+      [
         where('pharmacyId', '==', normalized.pharmacyId),
         where('customerId', '==', normalized.customerId),
-        limit(200)
-      )
+      ],
+      'saleId',
+      { pageSize: 250, maxPages: 10 }
     );
+    const openOrSelectedIds = salesPage.items
+      .filter(
+        (s) =>
+          s.status === 'completed' &&
+          (typeof s.creditRemainingPaise === 'number'
+            ? s.creditRemainingPaise > 0
+            : ((s.creditDuePaise || 0) - (s.creditPaidPaise || 0)) > 0)
+      )
+      .map((s) => s.saleId);
     const candidateSaleIds = Array.from(
       new Set([
-        ...salesSnap.docs.map((d) => d.id),
+        ...openOrSelectedIds,
         ...(normalized.saleId ? [normalized.saleId] : []),
         ...normalized.selectedSaleIds,
       ])
-    ).slice(0, 200);
+    ).slice(0, 400);
 
     return await runTransaction(db, async (tx) => {
       const memRef = doc(db, 'memberships', `${normalized.pharmacyId}_${user.uid}`);
@@ -1253,10 +1382,12 @@ async function recordCustomerPaymentFirestoreFallback(
     }
     const code = String((err as { code?: unknown })?.code || '');
     if (code.includes('permission-denied')) {
-      throw new BackendCallError(
-        'permission-denied',
-        'Permission denied while recording customer payment. Ensure Firestore Rules are deployed and your Pharmacy Owner subscription is active.'
-      );
+      throw await mapSalesFirestorePermissionError({
+        actionLabel: 'customer payment',
+        pharmacyId: normalized.pharmacyId,
+        uid: user.uid,
+        email: user.email,
+      });
     }
     throw err;
   }
@@ -1340,6 +1471,8 @@ async function createReturnFirestoreFallback(
   const state: {
     stage: 'query_prior_returns' | 'tx_read' | 'tx_commit';
     failedPath: string | null;
+    rawPharmacy?: Record<string, unknown> | null;
+    rawMembership?: Record<string, unknown> | null;
   } = {
     stage: 'query_prior_returns',
     failedPath: null,
@@ -1373,16 +1506,23 @@ async function createReturnFirestoreFallback(
   const refDocRef = doc(db, refCollection, normalized.referenceId);
 
   try {
-    // Web Firestore SDK disallows tx.get(query(...)), so fetch prior returns before runTransaction.
-    const priorReturnsSnap = await getDocs(
-      query(
-        collection(db, 'returns'),
+    // Web Firestore SDK disallows tx.get(query(...)), so fetch all prior returns via cursor pagination before runTransaction.
+    const priorReturnsPage = await fetchAllPaginatedDocs<Record<string, unknown>>(
+      'returns',
+      [
         where('pharmacyId', '==', normalized.pharmacyId),
         where('referenceId', '==', normalized.referenceId),
-        limit(100)
-      )
+      ],
+      'returnId',
+      { pageSize: 200, maxPages: 10 }
     );
-    const priorReturns = priorReturnsSnap.docs.map((d) => d.data() as Record<string, unknown>);
+    if (priorReturnsPage.truncated) {
+      throw new BackendCallError(
+        'failed-precondition',
+        'Return history limit reached for this invoice. Contact support before creating another return.'
+      );
+    }
+    const priorReturns = priorReturnsPage.items;
 
     return await runTransaction(db, async (tx) => {
       state.stage = 'tx_read';
@@ -1401,6 +1541,10 @@ async function createReturnFirestoreFallback(
         readDoc(returnPath, returnRef),
         readDoc(refPath, refDocRef),
       ]);
+      state.rawMembership = memSnap.exists() ? (memSnap.data() as Record<string, unknown>) : null;
+      state.rawPharmacy = pharmacySnap.exists()
+        ? (pharmacySnap.data() as Record<string, unknown>)
+        : null;
 
       if (existingReturnSnap.exists()) {
         const rec = existingReturnSnap.data() as Record<string, unknown>;
@@ -1538,24 +1682,27 @@ async function createReturnFirestoreFallback(
         });
       }
 
+      if (plan.totalPaise > 0 && plan.saleCreditUpdate) {
+        tx.update(doc(db, 'sales', plan.saleCreditUpdate.saleId), {
+          hasReturns: true,
+          lastReturnId: plan.returnId,
+          creditRemainingPaise: plan.saleCreditUpdate.nextCreditRemainingPaise,
+          paymentStatus: plan.saleCreditUpdate.nextPaymentStatus,
+          ...(plan.saleCreditUpdate.settled ? { creditSettledAt: now } : {}),
+          updatedAt: now,
+        });
+      } else if (normalized.type === 'sales_return') {
+        tx.update(doc(db, 'sales', normalized.referenceId), {
+          hasReturns: true,
+          lastReturnId: plan.returnId,
+          updatedAt: now,
+        });
+      }
+
       if (plan.totalPaise > 0) {
         if (plan.customerUpdate) {
           tx.update(doc(db, 'customers', plan.customerUpdate.customerId), {
             creditBalancePaise: plan.customerUpdate.nextCreditBalancePaise,
-            updatedAt: now,
-          });
-        }
-        if (plan.saleCreditUpdate) {
-          tx.update(doc(db, 'sales', plan.saleCreditUpdate.saleId), {
-            hasReturns: true,
-            creditRemainingPaise: plan.saleCreditUpdate.nextCreditRemainingPaise,
-            paymentStatus: plan.saleCreditUpdate.nextPaymentStatus,
-            ...(plan.saleCreditUpdate.settled ? { creditSettledAt: now } : {}),
-            updatedAt: now,
-          });
-        } else if (normalized.type === 'sales_return') {
-          tx.update(doc(db, 'sales', normalized.referenceId), {
-            hasReturns: true,
             updatedAt: now,
           });
         }
@@ -1652,26 +1799,30 @@ async function createReturnFirestoreFallback(
       throw err;
     }
     const code = String((err as { code?: unknown })?.code || '');
-    const msg = String((err as { message?: unknown })?.message || '');
     console.error('[Medical Zen Return Fallback Error]', {
       stage: state.stage,
-      failedPath: state.failedPath,
+      collection: state.failedPath ? state.failedPath.split('/')[0] : 'returns',
       code,
-      message: msg,
-      pharmacyId: normalized.pharmacyId,
       type: normalized.type,
-      uid: user.uid,
+      authenticated: Boolean(user),
       emailVerified: user.emailVerified,
     });
     if (code.includes('permission-denied')) {
-      throw new BackendCallError(
-        'permission-denied',
-        state.stage === 'tx_commit'
-          ? 'Firestore denied writing the return. Confirm this account is the active Pharmacy Owner (ownerUid/ownerEmail match) with an active, unexpired subscription.'
-          : state.failedPath
-            ? `Firestore denied reading "${state.failedPath}" for this return. Confirm the referenced record exists and belongs to your active pharmacy.`
-            : 'Firestore denied reading pharmacy records for this return. Confirm your email is verified and this account is the active Pharmacy Owner.'
-      );
+      const actionLabel = normalized.type === 'sales_return' ? 'sales return' : 'purchase return';
+      if (state.stage !== 'tx_commit' && state.failedPath) {
+        throw new BackendCallError(
+          'permission-denied',
+          `Firestore denied reading "${state.failedPath}" for this return. Confirm the referenced record exists and belongs to your active pharmacy.`
+        );
+      }
+      throw await mapSalesFirestorePermissionError({
+        actionLabel,
+        pharmacyId: normalized.pharmacyId,
+        uid: user.uid,
+        email: user.email,
+        rawPharmacy: state.rawPharmacy,
+        rawMembership: state.rawMembership,
+      });
     }
     throw err;
   }
@@ -1742,6 +1893,8 @@ async function inspectSalesReturnFirestoreFallback(
   const state: {
     stage: 'tx_read' | 'tx_commit';
     failedPath: string | null;
+    rawPharmacy?: Record<string, unknown> | null;
+    rawMembership?: Record<string, unknown> | null;
   } = {
     stage: 'tx_read',
     failedPath: null,
@@ -1772,6 +1925,10 @@ async function inspectSalesReturnFirestoreFallback(
         readDoc(pharmacyPath, pharmacyRef),
         readDoc(returnPath, returnRef),
       ]);
+      state.rawMembership = memSnap.exists() ? (memSnap.data() as Record<string, unknown>) : null;
+      state.rawPharmacy = pharmacySnap.exists()
+        ? (pharmacySnap.data() as Record<string, unknown>)
+        : null;
 
       const returnData = returnSnap.exists()
         ? (returnSnap.data() as Record<string, unknown>)
@@ -1932,26 +2089,28 @@ async function inspectSalesReturnFirestoreFallback(
       throw err;
     }
     const code = String((err as { code?: unknown })?.code || '');
-    const msg = String((err as { message?: unknown })?.message || '');
     console.error('[Medical Zen Inspect Return Fallback Error]', {
       stage: state.stage,
-      failedPath: state.failedPath,
+      collection: state.failedPath ? state.failedPath.split('/')[0] : 'returns',
       code,
-      message: msg,
-      pharmacyId: normalized.pharmacyId,
-      returnId: normalized.returnId,
-      uid: user.uid,
+      authenticated: Boolean(user),
       emailVerified: user.emailVerified,
     });
     if (code.includes('permission-denied')) {
-      throw new BackendCallError(
-        'permission-denied',
-        state.stage === 'tx_commit'
-          ? 'Firestore denied completing return inspection. Confirm this account is the active Pharmacy Owner with an active, unexpired subscription.'
-          : state.failedPath
-            ? `Firestore denied reading "${state.failedPath}" for inspection. Confirm the referenced record exists and belongs to your active pharmacy.`
-            : 'Firestore denied reading pharmacy records for return inspection.'
-      );
+      if (state.stage !== 'tx_commit' && state.failedPath) {
+        throw new BackendCallError(
+          'permission-denied',
+          `Firestore denied reading "${state.failedPath}" for inspection. Confirm the referenced record exists and belongs to your active pharmacy.`
+        );
+      }
+      throw await mapSalesFirestorePermissionError({
+        actionLabel: 'return inspection',
+        pharmacyId: normalized.pharmacyId,
+        uid: user.uid,
+        email: user.email,
+        rawPharmacy: state.rawPharmacy,
+        rawMembership: state.rawMembership,
+      });
     }
     throw err;
   }
@@ -1999,18 +2158,39 @@ export async function inspectSalesReturnRemote(
 export async function parkHeldBillRemote(
   payload: ParkHeldBillPayload
 ): Promise<{ success: boolean; heldBillId: string }> {
-  return callBackend<ParkHeldBillPayload, { success: boolean; heldBillId: string }>(
-    'parkHeldBill',
-    payload
-  );
+  try {
+    return await callBackend<ParkHeldBillPayload, { success: boolean; heldBillId: string }>(
+      'parkHeldBill',
+      payload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Parking bills on the server requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function deleteHeldBillRemote(payload: {
   pharmacyId: string;
   heldBillId: string;
 }): Promise<{ success: boolean; heldBillId: string }> {
-  return callBackend<
-    { pharmacyId: string; heldBillId: string },
-    { success: boolean; heldBillId: string }
-  >('deleteHeldBill', payload);
+  try {
+    return await callBackend<
+      { pharmacyId: string; heldBillId: string },
+      { success: boolean; heldBillId: string }
+    >('deleteHeldBill', payload, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Deleting held bills requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }

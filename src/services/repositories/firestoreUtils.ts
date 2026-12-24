@@ -1,10 +1,29 @@
 import {
+  collection,
+  documentId,
+  getDocs,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
+  startAfter,
+  where,
   type Query,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
   type DocumentReference,
   type DocumentData,
 } from 'firebase/firestore';
-import { auth, OperationType, type FirestoreErrorInfo } from '../../firebase.ts';
+import { auth, db, OperationType } from '../../firebase.ts';
+import {
+  buildDiagnosticRef,
+  sanitizeCollectionLabel,
+  type CollectionLoadStatus,
+  type WorkspaceSyncStatus,
+} from '../../domain/syncLifecycle.ts';
+import { collectAllPages, mergeUniqueRecords } from '../../domain/pagination.ts';
+
+export type { CollectionLoadStatus, WorkspaceSyncStatus };
 
 export type FirestoreSyncDiagnosticCode =
   | 'AUTHENTICATION_REQUIRED'
@@ -20,6 +39,8 @@ export type FirestoreSyncDiagnosticCode =
 export interface FirestoreSyncError {
   code: string;
   diagnosticCode: FirestoreSyncDiagnosticCode;
+  diagnosticRef: string;
+  collection: string;
   message: string;
   path: string;
   operationType: OperationType;
@@ -44,12 +65,16 @@ export function diagnoseFirestoreError(params: {
   navigatorOnline: boolean;
 }): {
   diagnosticCode: FirestoreSyncDiagnosticCode;
+  diagnosticRef: string;
+  collection: string;
   message: string;
   isPermissionDenied: boolean;
   isOffline: boolean;
 } {
   const { rawCode, rawMessage, operationType, path, hasUser, emailVerified, navigatorOnline } =
     params;
+  const collection = sanitizeCollectionLabel(path);
+  const diagnosticRef = buildDiagnosticRef(rawCode, operationType, collection);
 
   const isPermissionDenied =
     rawCode.includes('permission-denied') || /permission[-_ ]denied/i.test(rawMessage);
@@ -65,7 +90,9 @@ export function diagnoseFirestoreError(params: {
     if (!hasUser) {
       return {
         diagnosticCode: 'AUTHENTICATION_REQUIRED',
-        message: `Authentication required before accessing "${path}". Sign in again to restore sync.`,
+        diagnosticRef,
+        collection,
+        message: `Sign in again to load ${collection}. (${diagnosticRef})`,
         isPermissionDenied: true,
         isOffline: false,
       };
@@ -73,7 +100,9 @@ export function diagnoseFirestoreError(params: {
     if (!emailVerified) {
       return {
         diagnosticCode: 'EMAIL_NOT_VERIFIED',
-        message: `Verified email is required before Firestore allows access to "${path}".`,
+        diagnosticRef,
+        collection,
+        message: `Verify your email address before loading ${collection}. (${diagnosticRef})`,
         isPermissionDenied: true,
         isOffline: false,
       };
@@ -81,7 +110,9 @@ export function diagnoseFirestoreError(params: {
     if (operationType === OperationType.LIST) {
       return {
         diagnosticCode: 'FIRESTORE_LIST_DENIED',
-        message: `Firestore query permission denied for "${path}". Confirm your verified Pharmacy Owner membership matches the pharmacy owner UID/email and deployed Firestore Security Rules allow listing this collection.`,
+        diagnosticRef,
+        collection,
+        message: `Access denied while loading ${collection}. Retry sync or confirm your Pharmacy Owner access. (${diagnosticRef})`,
         isPermissionDenied: true,
         isOffline: false,
       };
@@ -89,14 +120,18 @@ export function diagnoseFirestoreError(params: {
     if (operationType === OperationType.GET) {
       return {
         diagnosticCode: 'FIRESTORE_GET_DENIED',
-        message: `Firestore document read denied for "${path}". Confirm the document exists and belongs to your verified Pharmacy Owner account.`,
+        diagnosticRef,
+        collection,
+        message: `Access denied while reading ${collection}. Retry sync or confirm workspace ownership. (${diagnosticRef})`,
         isPermissionDenied: true,
         isOffline: false,
       };
     }
     return {
       diagnosticCode: 'FIRESTORE_WRITE_DENIED',
-      message: `Firestore write denied at "${path}". Check Pharmacy Owner authorization, subscription entitlement, and branch validity.`,
+      diagnosticRef,
+      collection,
+      message: `Write access denied for ${collection}. Check owner authorization and subscription status. (${diagnosticRef})`,
       isPermissionDenied: true,
       isOffline: false,
     };
@@ -105,7 +140,9 @@ export function diagnoseFirestoreError(params: {
   if (isPrecondition) {
     return {
       diagnosticCode: 'FIRESTORE_INDEX_OR_PRECONDITION',
-      message: `Firestore index or query precondition failed for "${path}".`,
+      diagnosticRef,
+      collection,
+      message: `A required database index or query condition is unavailable for ${collection}. (${diagnosticRef})`,
       isPermissionDenied: false,
       isOffline: false,
     };
@@ -114,8 +151,9 @@ export function diagnoseFirestoreError(params: {
   if (isOffline) {
     return {
       diagnosticCode: 'FIRESTORE_UNAVAILABLE_OFFLINE',
-      message:
-        'Offline or unable to reach Firestore. Cached records may be shown until connection resumes.',
+      diagnosticRef,
+      collection,
+      message: `Network unavailable while loading ${collection}. Reconnect and retry sync. (${diagnosticRef})`,
       isPermissionDenied: false,
       isOffline: true,
     };
@@ -123,7 +161,9 @@ export function diagnoseFirestoreError(params: {
 
   return {
     diagnosticCode: 'FIRESTORE_UNKNOWN_ERROR',
-    message: rawMessage || `Failed to sync ${path}.`,
+    diagnosticRef,
+    collection,
+    message: `Unable to synchronize ${collection} right now. Retry sync to try again. (${diagnosticRef})`,
     isPermissionDenied: false,
     isOffline: false,
   };
@@ -137,41 +177,39 @@ export function buildSyncError(
   const rawCode = typeof (error as any)?.code === 'string' ? (error as any).code : 'unknown';
   const rawMessage = error instanceof Error ? error.message : String(error);
   const currentUser = auth.currentUser;
-
-  const errInfo: FirestoreErrorInfo = {
-    error: rawMessage,
-    operationType,
-    path,
-    authInfo: {
-      userId: currentUser?.uid,
-      email: currentUser?.email,
-      emailVerified: currentUser?.emailVerified,
-      isAnonymous: currentUser?.isAnonymous,
-      tenantId: currentUser?.tenantId,
-      providerInfo:
-        currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  const collection = sanitizeCollectionLabel(path);
 
   const diagnosis = diagnoseFirestoreError({
     rawCode,
     rawMessage,
     operationType,
-    path,
+    path: collection,
     hasUser: Boolean(currentUser),
     emailVerified: currentUser?.emailVerified === true,
     navigatorOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   });
 
+  // Privacy-safe structured log: never emit raw UID, email, provider info, tokens, or document IDs.
+  console.error(
+    '[Medical Zen Sync Error]',
+    JSON.stringify({
+      ref: diagnosis.diagnosticRef,
+      code: rawCode,
+      diagnosticCode: diagnosis.diagnosticCode,
+      collection: diagnosis.collection,
+      operationType,
+      authenticated: Boolean(currentUser),
+      emailVerified: currentUser?.emailVerified === true,
+    })
+  );
+
   return {
     code: rawCode,
     diagnosticCode: diagnosis.diagnosticCode,
+    diagnosticRef: diagnosis.diagnosticRef,
+    collection: diagnosis.collection,
     message: diagnosis.message,
-    path,
+    path: diagnosis.collection,
     operationType,
     isPermissionDenied: diagnosis.isPermissionDenied,
     isOffline: diagnosis.isOffline,
@@ -186,6 +224,7 @@ export function subscribeQuery<T extends Record<string, unknown>>(
   onError: (err: FirestoreSyncError) => void,
   options?: { forceDocId?: boolean }
 ): () => void {
+  const safeLabel = sanitizeCollectionLabel(pathLabel);
   return onSnapshot(
     q,
     (snapshot) => {
@@ -195,7 +234,7 @@ export function subscribeQuery<T extends Record<string, unknown>>(
       onData(items);
     },
     (error) => {
-      onError(buildSyncError(error, OperationType.LIST, pathLabel));
+      onError(buildSyncError(error, OperationType.LIST, safeLabel));
     }
   );
 }
@@ -208,6 +247,7 @@ export function subscribeDocument<T extends Record<string, unknown>>(
   onError: (err: FirestoreSyncError) => void,
   options?: { forceDocId?: boolean }
 ): () => void {
+  const safeLabel = sanitizeCollectionLabel(pathLabel);
   return onSnapshot(
     docRef,
     (snap) => {
@@ -218,7 +258,176 @@ export function subscribeDocument<T extends Record<string, unknown>>(
       onData(normalizeDocData<T>(snap.id, snap.data(), idField, options));
     },
     (error) => {
-      onError(buildSyncError(error, OperationType.GET, pathLabel));
+      onError(buildSyncError(error, OperationType.GET, safeLabel));
     }
   );
 }
+
+/**
+ * Fetches all matching documents deterministically using cursor pagination
+ * (`orderBy(documentId())` + `startAfter(lastDoc)`). Requires zero custom composite
+ * indexes because Firestore implicitly appends `__name__` to single-field indexes.
+ */
+export async function fetchAllPaginatedDocs<T extends Record<string, unknown>>(
+  collectionName: string,
+  constraints: QueryConstraint[],
+  idField: keyof T | undefined,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+    forceDocId?: boolean;
+  }
+): Promise<{ items: T[]; truncated: boolean; pagesFetched: number }> {
+  const pageSize = Math.max(1, Math.min(500, options?.pageSize ?? 500));
+  const maxPages = Math.max(1, options?.maxPages ?? 40);
+
+  const result = await collectAllPages<T, QueryDocumentSnapshot<DocumentData>>({
+    pageSize,
+    maxPages,
+    getId: (item) => String((idField ? item[idField] : (item as any).id) ?? ''),
+    fetchPage: async (cursor, size) => {
+      const q = cursor
+        ? query(
+            collection(db, collectionName),
+            ...constraints,
+            orderBy(documentId()),
+            startAfter(cursor),
+            limit(size)
+          )
+        : query(
+            collection(db, collectionName),
+            ...constraints,
+            orderBy(documentId()),
+            limit(size)
+          );
+      const snap = await getDocs(q);
+      const items = snap.docs.map((d) =>
+        normalizeDocData<T>(d.id, d.data(), idField, { forceDocId: options?.forceDocId })
+      );
+      const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      return {
+        items,
+        nextCursor: lastDoc,
+        hasMore: snap.docs.length === size && lastDoc !== null,
+      };
+    },
+  });
+
+  return {
+    items: result.items,
+    truncated: result.truncated,
+    pagesFetched: result.pagesFetched,
+  };
+}
+
+/**
+ * Live tenant-scoped subscription that uses 1 snapshot listener for normal pharmacies
+ * (<= pageSize docs) and automatically cursor-pages the remaining records whenever
+ * the first page is full — eliminating silent limit(N) truncation without extra indexes.
+ */
+export function subscribeAllByPharmacy<T extends Record<string, unknown>>(
+  collectionName: string,
+  pharmacyId: string,
+  idField: keyof T,
+  onData: (items: T[]) => void,
+  onError: (err: FirestoreSyncError) => void,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+    forceDocId?: boolean;
+    sort?: (items: T[]) => T[];
+  }
+): () => void {
+  const safeLabel = sanitizeCollectionLabel(`${collectionName}?pharmacyId=${pharmacyId}`);
+  const pageSize = Math.max(1, Math.min(500, options?.pageSize ?? 500));
+  const maxPages = Math.max(1, options?.maxPages ?? 40);
+  const firstPageQuery = query(
+    collection(db, collectionName),
+    where('pharmacyId', '==', pharmacyId),
+    orderBy(documentId()),
+    limit(pageSize)
+  );
+
+  let cancelled = false;
+  let expansionSeq = 0;
+
+  const emit = (rows: T[]) => {
+    if (cancelled) return;
+    onData(options?.sort ? options.sort(rows) : rows);
+  };
+
+  const unsub = onSnapshot(
+    firstPageQuery,
+    (snapshot) => {
+      if (cancelled) return;
+      const firstPageItems = snapshot.docs.map((d) =>
+        normalizeDocData<T>(d.id, d.data(), idField, { forceDocId: options?.forceDocId })
+      );
+
+      if (snapshot.docs.length < pageSize) {
+        expansionSeq += 1;
+        emit(firstPageItems);
+        return;
+      }
+
+      const lastFirstDoc = snapshot.docs[snapshot.docs.length - 1];
+      const currentSeq = ++expansionSeq;
+
+      void collectAllPages<T, QueryDocumentSnapshot<DocumentData>>({
+        pageSize,
+        maxPages: Math.max(1, maxPages - 1),
+        getId: (item) => String(item[idField] ?? ''),
+        fetchPage: async (cursor, size) => {
+          const anchor = cursor ?? lastFirstDoc;
+          const tailQuery = query(
+            collection(db, collectionName),
+            where('pharmacyId', '==', pharmacyId),
+            orderBy(documentId()),
+            startAfter(anchor),
+            limit(size)
+          );
+          const tailSnap = await getDocs(tailQuery);
+          const tailItems = tailSnap.docs.map((d) =>
+            normalizeDocData<T>(d.id, d.data(), idField, { forceDocId: options?.forceDocId })
+          );
+          const nextAnchor = tailSnap.docs.length > 0 ? tailSnap.docs[tailSnap.docs.length - 1] : null;
+          return {
+            items: tailItems,
+            nextCursor: nextAnchor,
+            hasMore: tailSnap.docs.length === size && nextAnchor !== null,
+          };
+        },
+      })
+        .then((tail) => {
+          if (cancelled || currentSeq !== expansionSeq) return;
+          const merged = mergeUniqueRecords(
+            firstPageItems,
+            tail.items,
+            (item) => String(item[idField] ?? '')
+          );
+          if (tail.truncated) {
+            console.warn(
+              '[Medical Zen Sync Warning]',
+              JSON.stringify({ collection: safeLabel, truncated: true, count: merged.length })
+            );
+          }
+          emit(merged);
+        })
+        .catch((err) => {
+          if (cancelled || currentSeq !== expansionSeq) return;
+          onError(buildSyncError(err, OperationType.LIST, safeLabel));
+        });
+    },
+    (error) => {
+      if (cancelled) return;
+      onError(buildSyncError(error, OperationType.LIST, safeLabel));
+    }
+  );
+
+  return () => {
+    cancelled = true;
+    expansionSeq += 1;
+    unsub();
+  };
+}
+

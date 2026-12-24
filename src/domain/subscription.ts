@@ -1098,3 +1098,94 @@ export function computeAdminMembershipTransition(
     shouldUpdateTrialEndsAt: nextPlan === 'trial' && nextExpiryMs !== null,
   };
 }
+
+export function isFirestoreTimestampType(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value instanceof Date) {
+    return false;
+  }
+  const obj = value as { toMillis?: unknown; seconds?: unknown; _seconds?: unknown };
+  return (
+    typeof obj.toMillis === 'function' ||
+    typeof obj.seconds === 'number' ||
+    typeof obj._seconds === 'number'
+  );
+}
+
+export function diagnosePharmacyFirestoreWriteBlock(params: {
+  actionLabel: string;
+  actorUid: string;
+  actorEmail?: string | null;
+  rawPharmacy: Record<string, unknown> | null | undefined;
+  rawMembership: Record<string, unknown> | null | undefined;
+  nowMs?: number;
+  requireOperationalPlan?: boolean;
+}): string {
+  const { actionLabel, actorUid, rawPharmacy, rawMembership } = params;
+  const requireOperationalPlan = params.requireOperationalPlan !== false;
+  const cleanActorEmail = (params.actorEmail || '').trim().toLowerCase();
+  const nowMs = params.nowMs ?? Date.now();
+
+  if (!rawPharmacy) {
+    return `Unable to save ${actionLabel}: the pharmacy document does not exist or could not be read.`;
+  }
+
+  if (!rawMembership || rawMembership.status !== 'active' || rawMembership.role !== 'owner') {
+    return `Permission denied while saving ${actionLabel}: your canonical active owner membership record is missing or inactive.`;
+  }
+
+  const ownerUid = typeof rawPharmacy.ownerUid === 'string' ? rawPharmacy.ownerUid.trim() : '';
+  if (!ownerUid || ownerUid !== actorUid) {
+    return `Permission denied while saving ${actionLabel}: the pharmacy ownerUid does not match your signed-in Google account.`;
+  }
+
+  const ownerEmail =
+    typeof rawPharmacy.ownerEmail === 'string' ? rawPharmacy.ownerEmail.trim().toLowerCase() : '';
+  if (ownerEmail && cleanActorEmail && ownerEmail !== cleanActorEmail) {
+    return `Permission denied while saving ${actionLabel}: the pharmacy ownerEmail (${ownerEmail}) does not match your signed-in Google account (${cleanActorEmail}).`;
+  }
+
+  const status = normalizeSubscriptionStatusStrict(rawPharmacy.subscriptionStatus);
+  if (!requireOperationalPlan) {
+    if (status === 'suspended') {
+      return `Permission denied while saving ${actionLabel}: this pharmacy account is currently suspended.`;
+    }
+    return `Permission denied while saving ${actionLabel}. Confirm you are signed in as the verified Pharmacy Owner and that the latest Firestore security rules are deployed.`;
+  }
+
+  if (status !== 'trial' && status !== 'active') {
+    const label = status === 'invalid' ? String(rawPharmacy.subscriptionStatus ?? 'unknown') : status;
+    return `Permission denied while saving ${actionLabel}: subscriptionStatus is "${label}" (must be "active" or "trial").`;
+  }
+
+  const memExp = rawPharmacy.membershipExpiresAt;
+  const trialEnd = rawPharmacy.trialEndsAt;
+  const graceEnd = rawPharmacy.gracePeriodEndsAt;
+
+  if (graceEnd !== undefined && graceEnd !== null && !isFirestoreTimestampType(graceEnd)) {
+    return `Permission denied while saving ${actionLabel}: the "gracePeriodEndsAt" field in Firestore is stored as ${typeof graceEnd} instead of a Firestore Timestamp or null. Remove it or set it to null in Firebase Console.`;
+  }
+
+  if (memExp !== undefined && memExp !== null) {
+    if (!isFirestoreTimestampType(memExp)) {
+      return `Permission denied while saving ${actionLabel}: the "membershipExpiresAt" field in Firestore is stored as ${typeof memExp} instead of a Firestore Timestamp. Open Firebase Console -> pharmacies and set "membershipExpiresAt" to type Timestamp with a future date.`;
+    }
+    const ms = normalizeTimestampToMs(memExp);
+    if (ms !== null && nowMs > ms) {
+      return `Permission denied while saving ${actionLabel}: your pharmacy subscription expired on ${new Date(ms).toISOString()}. Update "membershipExpiresAt" to a future Timestamp to resume edits.`;
+    }
+  } else if (status === 'active') {
+    return `Permission denied while saving ${actionLabel}: subscriptionStatus is "active", but "membershipExpiresAt" is missing or null. Set "membershipExpiresAt" to a future Firestore Timestamp.`;
+  } else {
+    // status === 'trial' and membershipExpiresAt is null/undefined
+    if (!trialEnd || !isFirestoreTimestampType(trialEnd)) {
+      return `Permission denied while saving ${actionLabel}: your trial record is missing a valid Firestore Timestamp in "trialEndsAt" or "membershipExpiresAt".`;
+    }
+    const trialMs = normalizeTimestampToMs(trialEnd);
+    if (trialMs !== null && nowMs > trialMs) {
+      return `Permission denied while saving ${actionLabel}: your pharmacy trial expired on ${new Date(trialMs).toISOString()}.`;
+    }
+  }
+
+  return `Permission denied while saving ${actionLabel}. Confirm you are signed in as the verified Pharmacy Owner with an active plan and that the latest Firestore security rules are deployed.`;
+}
+

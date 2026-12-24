@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ClipboardEdit, Plus, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, ClipboardEdit, Plus, RotateCcw } from 'lucide-react';
+import { AccessibleDialog } from '../common/AccessibleDialog.tsx';
 import type { GeneralItem, ReturnRefundMode } from '../../types/pharmacy.ts';
 import { validateGeneralStockAdjustment } from '../../domain/generalItems.ts';
 
@@ -158,42 +159,61 @@ export const GeneralStockModal: React.FC<GeneralStockModalProps> = ({
 
   const Icon = mode === 'restock' ? Plus : mode === 'adjustment' ? ClipboardEdit : RotateCcw;
 
+  const footer = (
+    <div className="flex flex-col gap-3">
+      {error && (
+        <div
+          role="alert"
+          className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs font-medium flex items-start gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={saving}
+          className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 min-h-[44px]"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          form="general-stock-form"
+          disabled={saving}
+          className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold min-h-[44px]"
+        >
+          {saving
+            ? 'Saving...'
+            : mode === 'restock'
+              ? 'Add Stock'
+              : mode === 'adjustment'
+                ? 'Save Adjustment'
+                : 'Record Return'}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
+    <AccessibleDialog
+      open={open}
+      onClose={onClose}
+      closeDisabled={saving}
+      maxWidthClass="max-w-md"
+      title={title}
+      subtitle={`${item.name} · Current: ${currentQty} ${item.unit}`}
+      headerIcon={
+        <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
+          <Icon className="w-4 h-4" />
+        </div>
+      }
+      footer={footer}
     >
-      <div className="bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-xl w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden pb-safe sm:pb-0">
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
-        </div>
-
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
-              <Icon className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">{title}</h2>
-              <p className="text-[11px] text-slate-500 truncate max-w-[230px]">
-                {item.name} · Current: {currentQty} {item.unit}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={saving}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-xl"
-            aria-label="Close modal"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} noValidate className="p-5 space-y-4 text-xs overflow-y-auto">
+      <form id="general-stock-form" onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
 
           <div>
             <label className="block font-semibold text-slate-700 mb-1" htmlFor="gs-qty">
@@ -314,41 +334,7 @@ export const GeneralStockModal: React.FC<GeneralStockModalProps> = ({
             />
           </div>
 
-          {error && (
-            <div
-              role="alert"
-              className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 font-medium flex items-start gap-2"
-            >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 font-semibold min-h-[44px]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white font-semibold min-h-[44px]"
-            >
-              {saving
-                ? 'Saving...'
-                : mode === 'restock'
-                  ? 'Add Stock'
-                  : mode === 'adjustment'
-                    ? 'Save Adjustment'
-                    : 'Record Return'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </AccessibleDialog>
   );
 };

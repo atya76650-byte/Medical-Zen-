@@ -25,27 +25,27 @@ import {
   canSellGeneralItemInPos,
 } from '../../domain/generalItems.ts';
 import { BackendCallError } from '../functionsClient.ts';
-import { subscribeQuery, type FirestoreSyncError } from './firestoreUtils.ts';
+import { subscribeAllByPharmacy, type FirestoreSyncError } from './firestoreUtils.ts';
+import { compareByFieldWithIdTieBreak } from '../../domain/pagination.ts';
 
 export function subscribeGeneralItems(
   pharmacyId: string,
   onData: (items: GeneralItem[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'generalItems'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(500)
-  );
-  return subscribeQuery<GeneralItem & Record<string, unknown>>(
-    q,
-    `generalItems?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<GeneralItem & Record<string, unknown>>(
+    'generalItems',
+    pharmacyId,
     'itemId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => a.name.localeCompare(b.name));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.name || '', (x) => x.itemId, 'asc')
+        ),
+    }
   );
 }
 
@@ -54,20 +54,19 @@ export function subscribeGeneralItemMovements(
   onData: (movements: GeneralItemMovement[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'generalItemMovements'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(500)
-  );
-  return subscribeQuery<GeneralItemMovement & Record<string, unknown>>(
-    q,
-    `generalItemMovements?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<GeneralItemMovement & Record<string, unknown>>(
+    'generalItemMovements',
+    pharmacyId,
     'movementId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.movementId, 'desc')
+        ),
+    }
   );
 }
 
@@ -76,20 +75,19 @@ export function subscribeGeneralItemReturns(
   onData: (returns: GeneralItemReturn[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'generalItemReturns'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(250)
-  );
-  return subscribeQuery<GeneralItemReturn & Record<string, unknown>>(
-    q,
-    `generalItemReturns?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<GeneralItemReturn & Record<string, unknown>>(
+    'generalItemReturns',
+    pharmacyId,
     'returnId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.returnId, 'desc')
+        ),
+    }
   );
 }
 

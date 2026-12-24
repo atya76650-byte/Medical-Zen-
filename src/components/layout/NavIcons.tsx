@@ -4,6 +4,7 @@ import {
   ShoppingCart,
   Package,
   FileText,
+  Users,
   Truck,
   Bell,
   BookOpen,
@@ -28,6 +29,8 @@ export const NavDestinationIcon: React.FC<{ id: NavDestinationId; className?: st
       return <Package className={className} />;
     case 'sales':
       return <FileText className={className} />;
+    case 'customers':
+      return <Users className={className} />;
     case 'purchases':
       return <Truck className={className} />;
     case 'alerts':
@@ -36,6 +39,8 @@ export const NavDestinationIcon: React.FC<{ id: NavDestinationId; className?: st
       return <BookOpen className={className} />;
     case 'scheduleH':
       return <ClipboardList className={className} />;
+    case 'zenshield':
+      return <ShieldCheck className={className} />;
     case 'reports':
       return <BarChart3 className={className} />;
     case 'billing':

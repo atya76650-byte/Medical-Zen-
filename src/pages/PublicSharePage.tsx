@@ -14,6 +14,7 @@ export const PublicSharePage: React.FC = () => {
   const [invoiceData, setInvoiceData] = useState<SharedInvoiceData | null>(null);
   const [isChecking, setIsChecking] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [serviceUnavailable, setServiceUnavailable] = useState(false);
   const [retryCounter, setRetryCounter] = useState(0);
   const [formatMode, setFormatMode] = useState<'a4' | 'thermal80'>('a4');
 
@@ -43,6 +44,7 @@ export const PublicSharePage: React.FC = () => {
       }
       setIsChecking(true);
       setFetchError(null);
+      setServiceUnavailable(false);
       try {
         const data = await getSharedInvoiceAsync(token);
         if (!cancelled) {
@@ -53,7 +55,7 @@ export const PublicSharePage: React.FC = () => {
         }
       } catch (err: any) {
         if (!cancelled) {
-          const code = String(err?.code || '');
+          const code = String(err?.code || '').toLowerCase();
           const msg = String(err?.message || '').toLowerCase();
           if (
             code.includes('not-found') ||
@@ -63,7 +65,19 @@ export const PublicSharePage: React.FC = () => {
             msg.includes('invalid')
           ) {
             setInvoiceData(null);
+          } else if (
+            code === 'unavailable' ||
+            code.includes('unavailable') ||
+            msg.includes('starter tier') ||
+            msg.includes('not active')
+          ) {
+            setServiceUnavailable(true);
+            setFetchError(
+              err?.message ||
+                'Shared invoice links require the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+            );
           } else {
+            setServiceUnavailable(false);
             setFetchError(err?.message || 'Unable to load invoice right now. Please try again.');
           }
         }
@@ -95,15 +109,19 @@ export const PublicSharePage: React.FC = () => {
           <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" />
           </div>
-          <h2 className="text-base font-bold text-slate-900">Unable to load invoice</h2>
+          <h2 className="text-base font-bold text-slate-900">
+            {serviceUnavailable ? 'Shared Invoice Unavailable' : 'Unable to load invoice'}
+          </h2>
           <p className="text-xs text-slate-500">{fetchError}</p>
-          <button
-            type="button"
-            onClick={() => setRetryCounter((n) => n + 1)}
-            className="w-full py-2.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl min-h-[40px]"
-          >
-            Retry
-          </button>
+          {!serviceUnavailable && (
+            <button
+              type="button"
+              onClick={() => setRetryCounter((n) => n + 1)}
+              className="w-full py-2.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl min-h-[40px]"
+            >
+              Retry
+            </button>
+          )}
         </div>
       </div>
     );

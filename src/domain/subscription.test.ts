@@ -246,4 +246,110 @@ test('PLAN_CATALOG defines Starter, Professional, and Enterprise plans with sing
   assert.equal(PLAN_CATALOG.enterprise.maxStaff, 1);
 });
 
+import { diagnosePharmacyFirestoreWriteBlock } from './subscription.ts';
+
+test('diagnosePharmacyFirestoreWriteBlock flags non-Timestamp membershipExpiresAt and active null expiry clearly', () => {
+  const validMem = { role: 'owner', status: 'active' };
+  const now = Date.parse('2026-12-23T20:00:00.000Z');
+
+  // String ISO date stored manually in Firebase Console instead of Firestore Timestamp
+  const stringMsg = diagnosePharmacyFirestoreWriteBlock({
+    actionLabel: 'pharmacy profile',
+    actorUid: 'u1',
+    actorEmail: 'owner@test.com',
+    rawPharmacy: {
+      ownerUid: 'u1',
+      ownerEmail: 'owner@test.com',
+      subscriptionStatus: 'active',
+      planId: 'professional',
+      membershipExpiresAt: '2027-12-23T00:00:00.000Z',
+    },
+    rawMembership: validMem,
+    nowMs: now,
+  });
+  assert.match(stringMsg, /stored as string instead of a Firestore Timestamp/i);
+
+  // Active plan missing membershipExpiresAt
+  const missingActiveMsg = diagnosePharmacyFirestoreWriteBlock({
+    actionLabel: 'pharmacy profile',
+    actorUid: 'u1',
+    actorEmail: 'owner@test.com',
+    rawPharmacy: {
+      ownerUid: 'u1',
+      ownerEmail: 'owner@test.com',
+      subscriptionStatus: 'active',
+      planId: 'professional',
+      membershipExpiresAt: null,
+    },
+    rawMembership: validMem,
+    nowMs: now,
+  });
+  assert.match(missingActiveMsg, /membershipExpiresAt.*missing or null/i);
+
+  // Valid Firestore Timestamp-like object passes expiry check
+  const futureTs = { seconds: Math.floor((now + 86_400_000) / 1000), nanoseconds: 0 };
+  const fallbackMsg = diagnosePharmacyFirestoreWriteBlock({
+    actionLabel: 'pharmacy profile',
+    actorUid: 'u1',
+    actorEmail: 'owner@test.com',
+    rawPharmacy: {
+      ownerUid: 'u1',
+      ownerEmail: 'owner@test.com',
+      subscriptionStatus: 'active',
+      planId: 'professional',
+      membershipExpiresAt: futureTs,
+    },
+    rawMembership: validMem,
+    nowMs: now,
+  });
+  assert.match(fallbackMsg, /latest Firestore security rules are deployed/i);
+
+  const nonSuspendedBrandingMsg = diagnosePharmacyFirestoreWriteBlock({
+    actionLabel: 'invoice branding',
+    actorUid: 'u1',
+    actorEmail: 'owner@test.com',
+    rawPharmacy: {
+      ownerUid: 'u1',
+      ownerEmail: 'owner@test.com',
+      subscriptionStatus: 'pending_approval',
+    },
+    rawMembership: validMem,
+    nowMs: now,
+    requireOperationalPlan: false,
+  });
+  assert.doesNotMatch(nonSuspendedBrandingMsg, /subscriptionStatus is/i);
+
+  const suspendedBrandingMsg = diagnosePharmacyFirestoreWriteBlock({
+    actionLabel: 'invoice branding',
+    actorUid: 'u1',
+    actorEmail: 'owner@test.com',
+    rawPharmacy: {
+      ownerUid: 'u1',
+      ownerEmail: 'owner@test.com',
+      subscriptionStatus: 'suspended',
+    },
+    rawMembership: validMem,
+    nowMs: now,
+    requireOperationalPlan: false,
+  });
+  assert.match(suspendedBrandingMsg, /suspended/i);
+
+  const badGraceMsg = diagnosePharmacyFirestoreWriteBlock({
+    actionLabel: 'sales return',
+    actorUid: 'u1',
+    actorEmail: 'owner@test.com',
+    rawPharmacy: {
+      ownerUid: 'u1',
+      ownerEmail: 'owner@test.com',
+      subscriptionStatus: 'active',
+      membershipExpiresAt: futureTs,
+      gracePeriodEndsAt: '',
+    },
+    rawMembership: validMem,
+    nowMs: now,
+  });
+  assert.match(badGraceMsg, /gracePeriodEndsAt.*stored as string/i);
+});
+
+
 

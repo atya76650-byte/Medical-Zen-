@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   MailCheck,
@@ -6,7 +6,6 @@ import {
   Languages,
   AlertCircle,
   CheckCircle2,
-  Send,
   Loader2,
   LogOut,
 } from 'lucide-react';
@@ -14,7 +13,6 @@ import { useFirebaseAuth } from '../../services/firebaseAuth.tsx';
 import { useI18n } from '../../i18n/index.tsx';
 import { LandingPage } from '../../pages/LandingPage.tsx';
 import { LoginPage } from '../../pages/LoginPage.tsx';
-import { OTP_POLICY_CONSTANTS, parseAuthActionParams } from '../../domain/passwordPolicy.ts';
 
 export const AuthGate: React.FC = () => {
   const location = useLocation();
@@ -25,8 +23,6 @@ export const AuthGate: React.FC = () => {
     authError,
     authNotice,
     refreshEmailVerification,
-    resendVerification,
-    verifyEmailActionCode,
     signIn,
     signOut,
     clearAuthError,
@@ -34,58 +30,16 @@ export const AuthGate: React.FC = () => {
   } = useFirebaseAuth();
   const { locale, setLocale, availableLocales, t } = useI18n();
 
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const [applyingEmailCode, setApplyingEmailCode] = useState(false);
-  const appliedCodeRef = useRef<string | null>(null);
-
-  const actionParams = parseAuthActionParams(location.search);
-  const isSignupRoute = location.pathname === '/signup' || location.pathname === '/register';
   const isAuthRoute =
     location.pathname === '/login' ||
     location.pathname === '/signin' ||
-    isSignupRoute ||
-    actionParams.mode === 'resetPassword';
+    location.pathname === '/signup' ||
+    location.pathname === '/register' ||
+    location.pathname === '/forgot-password';
 
   useLayoutEffect(() => {
     if (isAuthRoute) window.scrollTo({ top: 0, behavior: 'instant' });
   }, [isAuthRoute]);
-
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = window.setInterval(() => {
-      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [resendCooldown]);
-
-  // Handle Firebase email verification links (?mode=verifyEmail&oobCode=...)
-  useEffect(() => {
-    if (actionParams.mode !== 'verifyEmail' || !actionParams.oobCode) return;
-    if (appliedCodeRef.current === actionParams.oobCode) return;
-    appliedCodeRef.current = actionParams.oobCode;
-    setApplyingEmailCode(true);
-    void verifyEmailActionCode(actionParams.oobCode)
-      .then((ok) => {
-        if (ok) {
-          navigate('/', { replace: true });
-        } else if (!firebaseUser) {
-          navigate('/login', { replace: true });
-        } else {
-          navigate('/', { replace: true });
-        }
-      })
-      .finally(() => {
-        setApplyingEmailCode(false);
-      });
-  }, [actionParams.mode, actionParams.oobCode, verifyEmailActionCode, navigate, firebaseUser]);
-
-  const handleResend = async () => {
-    if (resendCooldown > 0 || authBusy) return;
-    const ok = await resendVerification();
-    if (ok) {
-      setResendCooldown(OTP_POLICY_CONSTANTS.resendCooldownSeconds);
-    }
-  };
 
   const languageBar = (
     <div className="flex items-center justify-end gap-1.5">
@@ -109,31 +63,8 @@ export const AuthGate: React.FC = () => {
     </div>
   );
 
-  if (applyingEmailCode) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 gap-3 text-slate-600">
-        <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
-        <p className="text-sm font-medium">Verifying your email address...</p>
-      </div>
-    );
-  }
-
-  // Handle password reset link even if a user session exists
-  if (actionParams.mode === 'resetPassword' && actionParams.oobCode) {
-    return (
-      <LoginPage
-        initialMode="signin"
-        resetActionCode={actionParams.oobCode}
-        onResetComplete={() => navigate('/login', { replace: true })}
-        onBackToHome={() => navigate('/', { replace: true })}
-      />
-    );
-  }
-
-  // Signed in, awaiting email verification (works for Email/Password & Google)
+  // Signed in, awaiting verified Google email
   if (firebaseUser && !firebaseUser.emailVerified) {
-    const hasPasswordProvider = firebaseUser.providerData.some((p) => p?.providerId === 'password');
-
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-lg p-6 sm:p-8 space-y-5">
@@ -142,14 +73,9 @@ export const AuthGate: React.FC = () => {
             <MailCheck className="w-6 h-6" />
           </div>
           <div className="space-y-2">
-            <h1 className="text-xl font-bold text-slate-900">Verify Your Email Address</h1>
+            <h1 className="text-xl font-bold text-slate-900">{t('auth.verifiedEmailTitle')}</h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              We sent a verification link to{' '}
-              <span className="font-semibold text-slate-900 break-all">
-                {firebaseUser.email || 'your email'}
-              </span>
-              . Open the link in your inbox (or spam folder), then continue below to set up your
-              pharmacy and activate your free trial.
+              {t('auth.verifiedEmailBody', { email: firebaseUser.email || 'your Google account' })}
             </p>
           </div>
 
@@ -203,33 +129,17 @@ export const AuthGate: React.FC = () => {
               ) : (
                 <RefreshCw className="w-4 h-4" />
               )}
-              <span>I&apos;ve Verified My Email</span>
+              <span>{t('auth.recheckSession')}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => void handleResend()}
-              disabled={authBusy || resendCooldown > 0}
-              className="w-full px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition min-h-[44px]"
+              onClick={() => void signIn()}
+              disabled={authBusy}
+              className="w-full px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition min-h-[44px]"
             >
-              <Send className="w-4 h-4" />
-              <span>
-                {resendCooldown > 0
-                  ? `Resend Verification Email (${resendCooldown}s)`
-                  : 'Resend Verification Email'}
-              </span>
+              {t('auth.continueVerifiedGoogle')}
             </button>
-
-            {!hasPasswordProvider && (
-              <button
-                type="button"
-                onClick={() => void signIn(firebaseUser.email || undefined)}
-                disabled={authBusy}
-                className="w-full px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition min-h-[44px]"
-              >
-                Continue with Verified Google Account
-              </button>
-            )}
 
             <button
               type="button"
@@ -238,7 +148,7 @@ export const AuthGate: React.FC = () => {
               className="w-full px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition min-h-[44px]"
             >
               <LogOut className="w-4 h-4" />
-              <span>Use a Different Account</span>
+              <span>{t('auth.useDifferentAccount')}</span>
             </button>
           </div>
         </div>
@@ -249,7 +159,6 @@ export const AuthGate: React.FC = () => {
   if (isAuthRoute) {
     return (
       <LoginPage
-        initialMode={isSignupRoute ? 'signup' : 'signin'}
         onBackToHome={() => {
           if (location.state?.fromLanding) navigate(-1);
           else navigate('/', { replace: true });
@@ -258,9 +167,8 @@ export const AuthGate: React.FC = () => {
     );
   }
 
-  const openSignIn = () =>
+  const openGoogleSignIn = () =>
     navigate('/login', { state: { fromLanding: location.pathname === '/' } });
-  const openSignUp = () =>
-    navigate('/signup', { state: { fromLanding: location.pathname === '/' } });
-  return <LandingPage onSignIn={openSignIn} onGetStarted={openSignUp} />;
+
+  return <LandingPage onSignIn={openGoogleSignIn} onGetStarted={openGoogleSignIn} />;
 };

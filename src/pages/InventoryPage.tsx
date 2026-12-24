@@ -155,9 +155,17 @@ export const InventoryPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (searchParams.get('new') !== 'true') return;
-    if (initialTab === 'general') setIsGeneralModalOpen(true);
-    else setIsFormOpen(true);
+    const newParam = searchParams.get('new');
+    if (!newParam) return;
+    if (newParam === 'general' || (newParam === 'true' && initialTab === 'general')) {
+      setActiveTab('general');
+      setIsGeneralModalOpen(true);
+    } else if (newParam === 'medicine' || newParam === 'true') {
+      setActiveTab('pharmacy');
+      setIsFormOpen(true);
+    } else {
+      return;
+    }
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
@@ -1789,9 +1797,9 @@ export const InventoryPage: React.FC = () => {
           {!firebaseUser ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
               <Database className="w-10 h-10 text-teal-700 mx-auto" />
-              <h2 className="text-sm font-bold text-slate-900">Sign in to view your Firestore Medicine Cabinet</h2>
+              <h2 className="text-sm font-bold text-slate-900">Sign in to view your Saved Medicine Cabinet</h2>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Scanned and verified medicines are stored persistently in Firestore (<code className="font-mono">user_medicines</code>) under your verified account.
+                Scanned and verified medicines are saved securely under your verified account.
               </p>
               <button
                 type="button"

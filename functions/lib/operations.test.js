@@ -575,6 +575,8 @@ function seedFixture(store) {
     strict_1.default.equal(store.getRaw('batches', 'batch_1').quantityOnHand, 10);
     strict_1.default.equal(store.getRaw('customers', 'cust_1').creditBalancePaise, 6000);
     strict_1.default.equal(store.getRaw('sales', 'sale_1').creditRemainingPaise, 44000);
+    strict_1.default.equal(store.getRaw('sales', 'sale_1').hasReturns, true);
+    strict_1.default.equal(store.getRaw('sales', 'sale_1').lastReturnId, sr1.returnId);
     const ledgerEntries = store.listRaw('customerLedger').filter((l) => l.customerId === 'cust_1');
     strict_1.default.equal(ledgerEntries.length, 1);
     strict_1.default.equal(ledgerEntries[0].entryType, 'return_credit_adjustment');

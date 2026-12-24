@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Lock, Package, ShoppingBag, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Lock, Package, ShoppingBag } from 'lucide-react';
+import { AccessibleDialog } from '../common/AccessibleDialog.tsx';
 import type {
   GeneralItem,
   GeneralItemCategory,
@@ -115,6 +116,8 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
   const [confirmNotMedicine, setConfirmNotMedicine] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const initialSnapshotRef = useRef<string>('');
 
   const errorBox = useRef<HTMLDivElement>(null);
   const reportError = (message: string) => {
@@ -123,60 +126,196 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
   };
   const submittingRef = useRef(false);
 
+  const buildSnapshot = useCallback(
+    (fields: {
+      name: string;
+      brand: string;
+      categoryId: string;
+      sku: string;
+      barcode: string;
+      unit: string;
+      packSize: string;
+      purchaseCostInput: string;
+      sellingPriceInput: string;
+      mrpInput: string;
+      initialQuantity: string;
+      reorderLevel: string;
+      taxCategory: TaxCategory;
+      gstPercent: number;
+      hsnCode: string;
+      trackBatchExpiry: boolean;
+      batchNumber: string;
+      expiryDate: string;
+      supplierName: string;
+      notes: string;
+    }) => JSON.stringify(fields),
+    []
+  );
+
   useEffect(() => {
     if (!open) return;
     submittingRef.current = false;
     setError(null);
     setSaving(false);
     setConfirmNotMedicine(false);
+    setConfirmDiscard(false);
     setIdempotencyKey(generateIdempotencyKey());
 
     if (editingItem) {
-      setName(editingItem.name);
-      setBrand(editingItem.brand || '');
-      setCategoryId(editingItem.categoryId || activeCategories[0]?.categoryId || 'other');
-      setSku(editingItem.sku || '');
-      setBarcode(editingItem.barcode || '');
-      setUnit(editingItem.unit || 'piece');
-      setPackSize(editingItem.packSize || '');
-      setPurchaseCostInput(((editingItem.purchaseCostPaise ?? 0) / 100).toFixed(2));
-      setSellingPriceInput(
-        editingItem.sellingPricePaise != null ? (editingItem.sellingPricePaise / 100).toFixed(2) : ''
-      );
-      setMrpInput(editingItem.mrpPaise != null ? (editingItem.mrpPaise / 100).toFixed(2) : '');
-      setInitialQuantity(String(editingItem.currentStockQty ?? 0));
-      setReorderLevel(String(editingItem.reorderLevel ?? 5));
-      setTaxCategory(editingItem.taxCategory || 'taxable');
-      setGstPercent(editingItem.gstPercent ?? 18);
-      setHsnCode(editingItem.hsnCode || '');
-      setTrackBatchExpiry(Boolean(editingItem.trackBatchExpiry));
-      setBatchNumber(editingItem.batchNumber || '');
-      setExpiryDate(editingItem.expiryDate ? editingItem.expiryDate.slice(0, 10) : '');
-      setSupplierName(editingItem.supplierName || '');
-      setNotes(editingItem.notes || '');
+      const next = {
+        name: editingItem.name,
+        brand: editingItem.brand || '',
+        categoryId: editingItem.categoryId || activeCategories[0]?.categoryId || 'other',
+        sku: editingItem.sku || '',
+        barcode: editingItem.barcode || '',
+        unit: editingItem.unit || 'piece',
+        packSize: editingItem.packSize || '',
+        purchaseCostInput: ((editingItem.purchaseCostPaise ?? 0) / 100).toFixed(2),
+        sellingPriceInput:
+          editingItem.sellingPricePaise != null ? (editingItem.sellingPricePaise / 100).toFixed(2) : '',
+        mrpInput: editingItem.mrpPaise != null ? (editingItem.mrpPaise / 100).toFixed(2) : '',
+        initialQuantity: String(editingItem.currentStockQty ?? 0),
+        reorderLevel: String(editingItem.reorderLevel ?? 5),
+        taxCategory: editingItem.taxCategory || 'taxable',
+        gstPercent: (editingItem.gstPercent ?? 18) as 0 | 5 | 12 | 18,
+        hsnCode: editingItem.hsnCode || '',
+        trackBatchExpiry: Boolean(editingItem.trackBatchExpiry),
+        batchNumber: editingItem.batchNumber || '',
+        expiryDate: editingItem.expiryDate ? editingItem.expiryDate.slice(0, 10) : '',
+        supplierName: editingItem.supplierName || '',
+        notes: editingItem.notes || '',
+      };
+      setName(next.name);
+      setBrand(next.brand);
+      setCategoryId(next.categoryId);
+      setSku(next.sku);
+      setBarcode(next.barcode);
+      setUnit(next.unit);
+      setPackSize(next.packSize);
+      setPurchaseCostInput(next.purchaseCostInput);
+      setSellingPriceInput(next.sellingPriceInput);
+      setMrpInput(next.mrpInput);
+      setInitialQuantity(next.initialQuantity);
+      setReorderLevel(next.reorderLevel);
+      setTaxCategory(next.taxCategory);
+      setGstPercent(next.gstPercent);
+      setHsnCode(next.hsnCode);
+      setTrackBatchExpiry(next.trackBatchExpiry);
+      setBatchNumber(next.batchNumber);
+      setExpiryDate(next.expiryDate);
+      setSupplierName(next.supplierName);
+      setNotes(next.notes);
+      initialSnapshotRef.current = buildSnapshot(next);
     } else {
-      setName('');
-      setBrand('');
-      setCategoryId(activeCategories[0]?.categoryId || 'personal_care');
-      setSku('');
-      setBarcode('');
-      setUnit('piece');
-      setPackSize('');
-      setPurchaseCostInput('0');
-      setSellingPriceInput('');
-      setMrpInput('');
-      setInitialQuantity('0');
-      setReorderLevel('5');
-      setTaxCategory('taxable');
-      setGstPercent(allowedGstRates.includes(18) ? 18 : ((allowedGstRates[0] as 0 | 5 | 12 | 18) ?? 0));
-      setHsnCode('');
-      setTrackBatchExpiry(false);
-      setBatchNumber('');
-      setExpiryDate('');
-      setSupplierName('');
-      setNotes('');
+      const defaultGst = allowedGstRates.includes(18)
+        ? 18
+        : ((allowedGstRates[0] as 0 | 5 | 12 | 18) ?? 0);
+      const next = {
+        name: '',
+        brand: '',
+        categoryId: activeCategories[0]?.categoryId || 'personal_care',
+        sku: '',
+        barcode: '',
+        unit: 'piece',
+        packSize: '',
+        purchaseCostInput: '0',
+        sellingPriceInput: '',
+        mrpInput: '',
+        initialQuantity: '0',
+        reorderLevel: '5',
+        taxCategory: 'taxable' as TaxCategory,
+        gstPercent: defaultGst,
+        hsnCode: '',
+        trackBatchExpiry: false,
+        batchNumber: '',
+        expiryDate: '',
+        supplierName: '',
+        notes: '',
+      };
+      setName(next.name);
+      setBrand(next.brand);
+      setCategoryId(next.categoryId);
+      setSku(next.sku);
+      setBarcode(next.barcode);
+      setUnit(next.unit);
+      setPackSize(next.packSize);
+      setPurchaseCostInput(next.purchaseCostInput);
+      setSellingPriceInput(next.sellingPriceInput);
+      setMrpInput(next.mrpInput);
+      setInitialQuantity(next.initialQuantity);
+      setReorderLevel(next.reorderLevel);
+      setTaxCategory(next.taxCategory);
+      setGstPercent(next.gstPercent);
+      setHsnCode(next.hsnCode);
+      setTrackBatchExpiry(next.trackBatchExpiry);
+      setBatchNumber(next.batchNumber);
+      setExpiryDate(next.expiryDate);
+      setSupplierName(next.supplierName);
+      setNotes(next.notes);
+      initialSnapshotRef.current = buildSnapshot(next);
     }
   }, [open, editingItem]);
+
+  const isDirty = useMemo(() => {
+    if (!open || !initialSnapshotRef.current) return false;
+    return (
+      buildSnapshot({
+        name,
+        brand,
+        categoryId,
+        sku,
+        barcode,
+        unit,
+        packSize,
+        purchaseCostInput,
+        sellingPriceInput,
+        mrpInput,
+        initialQuantity,
+        reorderLevel,
+        taxCategory,
+        gstPercent,
+        hsnCode,
+        trackBatchExpiry,
+        batchNumber,
+        expiryDate,
+        supplierName,
+        notes,
+      }) !== initialSnapshotRef.current
+    );
+  }, [
+    open,
+    buildSnapshot,
+    name,
+    brand,
+    categoryId,
+    sku,
+    barcode,
+    unit,
+    packSize,
+    purchaseCostInput,
+    sellingPriceInput,
+    mrpInput,
+    initialQuantity,
+    reorderLevel,
+    taxCategory,
+    gstPercent,
+    hsnCode,
+    trackBatchExpiry,
+    batchNumber,
+    expiryDate,
+    supplierName,
+    notes,
+  ]);
+
+  const requestClose = useCallback(() => {
+    if (saving || submittingRef.current) return;
+    if (isDirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    setConfirmDiscard(false);
+    onClose();
+  }, [saving, isDirty, onClose]);
 
   const pharmaWarning = useMemo(() => detectRegulatedPharmaRisk(name, brand), [name, brand]);
 
@@ -296,45 +435,87 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isEdit ? 'Edit General Item' : 'Add General Item'}
-    >
-      <div className="bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[94dvh] sm:max-h-[90vh] flex flex-col overflow-hidden pb-safe sm:pb-0">
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+  const footer = (
+    <div className="flex flex-col gap-3">
+      {error && (
+        <div
+          ref={errorBox}
+          tabIndex={-1}
+          role="alert"
+          className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs font-medium flex items-start gap-2 focus:outline-none focus:ring-2 focus:ring-red-400"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+          <span>{error}</span>
         </div>
+      )}
 
-        <div className="px-5 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
-              <ShoppingBag className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                {isEdit ? 'Edit General Item' : 'Add General Item'}
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                Non-medicine retail product stored independently from the medicine catalogue.
-              </p>
-            </div>
+      {confirmDiscard ? (
+        <div
+          role="alert"
+          className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-950"
+        >
+          <span className="font-semibold">
+            You have unsaved changes. Discard them and close?
+          </span>
+          <div className="flex items-center justify-end gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmDiscard(false)}
+              className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 min-h-[40px]"
+            >
+              Keep Editing
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDiscard(false);
+                onClose();
+              }}
+              className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-semibold min-h-[40px]"
+            >
+              Discard Changes
+            </button>
           </div>
+        </div>
+      ) : (
+        <div className="flex items-center justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={saving}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-xl"
-            aria-label="Close modal"
+            className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 min-h-[44px]"
           >
-            <X className="w-4 h-4" />
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="general-item-form"
+            disabled={saving}
+            className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold min-h-[44px]"
+          >
+            {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Create General Item'}
           </button>
         </div>
+      )}
+    </div>
+  );
 
-        <form onSubmit={handleSubmit} noValidate className="flex flex-col flex-1 min-h-0">
-          <div className="p-5 overflow-y-auto space-y-4 text-xs">
+  return (
+    <AccessibleDialog
+      open={open}
+      onClose={requestClose}
+      closeDisabled={saving}
+      maxWidthClass="max-w-2xl"
+      title={isEdit ? 'Edit General Item' : 'Add General Item'}
+      subtitle="Non-medicine retail product stored independently from the medicine catalogue."
+      headerIcon={
+        <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
+          <ShoppingBag className="w-4 h-4" />
+        </div>
+      }
+      footer={footer}
+    >
+      <form id="general-item-form" onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
 
             {pharmaWarning && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 space-y-2">
@@ -721,40 +902,7 @@ export const GeneralItemModal: React.FC<GeneralItemModalProps> = ({
                 />
               </div>
             </div>
-          </div>
-
-          <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col gap-3 shrink-0">
-            {error && (
-              <div
-                ref={errorBox}
-                tabIndex={-1}
-                role="alert"
-                className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs font-medium flex items-start gap-2"
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                <span>{error}</span>
-              </div>
-            )}
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={saving}
-                className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 min-h-[44px]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold min-h-[44px]"
-              >
-                {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Create General Item'}
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </AccessibleDialog>
   );
 };

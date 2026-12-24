@@ -11,6 +11,24 @@ interface AccessibleDialogProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   isPrintHost?: boolean;
+  closeDisabled?: boolean;
+  headerIcon?: React.ReactNode;
+}
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    return el.offsetParent !== null || el === document.activeElement;
+  });
 }
 
 export const AccessibleDialog: React.FC<AccessibleDialogProps> = ({
@@ -22,36 +40,77 @@ export const AccessibleDialog: React.FC<AccessibleDialogProps> = ({
   children,
   footer,
   isPrintHost = false,
+  closeDisabled = false,
+  headerIcon,
 }) => {
   const { t } = useI18n();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const closeDisabledRef = useRef(closeDisabled);
   onCloseRef.current = onClose;
+  closeDisabledRef.current = closeDisabled;
 
   useEffect(() => {
     if (!open) return;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
 
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        e.preventDefault();
-        onCloseRef.current();
+        if (!closeDisabledRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          onCloseRef.current();
+        }
+        return;
+      }
+
+      if (e.key === 'Tab' && panelRef.current) {
+        const focusables = getFocusableElements(panelRef.current);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          panelRef.current.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const inside = active ? panelRef.current.contains(active) : false;
+
+        if (e.shiftKey) {
+          if (!inside || active === first || active === panelRef.current) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (!inside || active === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
+
+    window.addEventListener('keydown', handleKeyDown, true);
 
     const timer = window.setTimeout(() => {
-      const active = document.activeElement;
-      if (panelRef.current && (!active || !panelRef.current.contains(active))) {
-        panelRef.current.focus({ preventScroll: true });
+      if (!panelRef.current) return;
+      if (!panelRef.current.contains(document.activeElement)) {
+        const bodyFocusables = bodyRef.current ? getFocusableElements(bodyRef.current) : [];
+        const target = bodyFocusables[0] || getFocusableElements(panelRef.current)[0] || panelRef.current;
+        target.focus({ preventScroll: true });
       }
     }, 10);
 
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      document.body.style.overflow = prevOverflow;
       if (previousFocusRef.current && typeof previousFocusRef.current.focus === 'function') {
         previousFocusRef.current.focus({ preventScroll: true });
       }
@@ -66,7 +125,7 @@ export const AccessibleDialog: React.FC<AccessibleDialogProps> = ({
         isPrintHost ? 'print-modal-root' : 'no-print'
       }`}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !closeDisabled) onClose();
       }}
     >
       <div
@@ -84,23 +143,32 @@ export const AccessibleDialog: React.FC<AccessibleDialogProps> = ({
         </div>
 
         <div className="no-print flex items-start justify-between gap-3 px-4 sm:px-6 py-3 sm:py-3.5 border-b border-slate-200 shrink-0 bg-white">
-          <div className="min-w-0">
-            <h2 id={titleId} className="text-base font-bold text-slate-900 truncate">
-              {title}
-            </h2>
-            {subtitle && <p className="text-xs text-slate-500 mt-0.5 truncate">{subtitle}</p>}
+          <div className="flex items-start gap-2.5 min-w-0">
+            {headerIcon && <div className="shrink-0 mt-0.5">{headerIcon}</div>}
+            <div className="min-w-0">
+              <h2 id={titleId} className="text-base font-bold text-slate-900 truncate">
+                {title}
+              </h2>
+              {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={closeDisabled}
             aria-label={t('common.close')}
-            className="min-w-[44px] min-h-[44px] -mr-2 -my-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center shrink-0 transition"
+            className="min-w-[44px] min-h-[44px] -mr-2 -my-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 flex items-center justify-center shrink-0 transition"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className={`flex-1 overflow-y-auto px-4 sm:px-6 py-4 ${isPrintHost ? 'print-modal-root' : ''}`}>
+        <div
+          ref={bodyRef}
+          className={`flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 ${
+            isPrintHost ? 'print-modal-root' : ''
+          }`}
+        >
           {children}
         </div>
 

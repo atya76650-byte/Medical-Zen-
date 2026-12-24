@@ -94,18 +94,20 @@ test('verifyFirebaseIdToken accepts valid RS256 token with required claims', asy
   assert.equal(identity.signInProvider, 'google.com');
 });
 
-test('verifyFirebaseIdToken accepts verified password sign-in and rejects unverified password or unsupported providers', async () => {
+test('verifyFirebaseIdToken rejects password sign-in and unsupported providers', async () => {
   const passwordToken = signJwt(
     baseClaims({ firebase: { sign_in_provider: 'password' } }),
     primaryKeys.privateKey
   );
-  const passwordIdentity = await verifyFirebaseIdToken(passwordToken, {
-    projectId: TEST_PROJECT_ID,
-    certProvider,
-    nowSecFn: () => NOW_SEC,
-  });
-  assert.equal(passwordIdentity.signInProvider, 'password');
-  assert.equal(passwordIdentity.emailVerified, true);
+  await assert.rejects(
+    verifyFirebaseIdToken(passwordToken, {
+      projectId: TEST_PROJECT_ID,
+      certProvider,
+      nowSecFn: () => NOW_SEC,
+    }),
+    (err: { status?: number; code?: string }) =>
+      err.status === 403 && err.code === 'unsupported-sign-in-provider'
+  );
 
   const unverifiedPasswordToken = signJwt(
     baseClaims({ email_verified: false, firebase: { sign_in_provider: 'password' } }),

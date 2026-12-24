@@ -142,9 +142,12 @@ function assertSafeNonNegInt(value: unknown, label: string): number {
 }
 
 export function buildReturnDocId(pharmacyId: string, idempotencyKey: string): string {
+  const cleanPharmacyId = String(pharmacyId || '').trim();
   const safeKey = idempotencyKey.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-  const trimmedKey = safeKey.length >= 8 ? safeKey.slice(0, 64) : `${safeKey}_return`.slice(0, 64);
-  return `${pharmacyId}_${trimmedKey}`;
+  const maxKeyLen = Math.max(8, Math.min(64, 120 - cleanPharmacyId.length - 1));
+  const trimmedKey =
+    safeKey.length >= 8 ? safeKey.slice(0, maxKeyLen) : `${safeKey}_return`.slice(0, maxKeyLen);
+  return `${cleanPharmacyId}_${trimmedKey}`;
 }
 
 export function normalizeCreateReturnInput(payload: CreateReturnInput): CreateReturnInput {
@@ -698,16 +701,20 @@ export function computeCreateReturnPlan(params: {
     resolvedBranchId,
     customerId: normalized.type === 'sales_return' ? (partyDoc?.id ?? null) : null,
     supplierId: normalized.type === 'purchase_return' ? (partyDoc?.id ?? null) : null,
-    partyName:
-      normalized.type === 'sales_return'
-        ? (typeof refDoc.customerName === 'string' && refDoc.customerName) ||
-          (typeof partyDoc?.data.name === 'string' ? partyDoc.data.name : null)
-        : (typeof refDoc.supplierName === 'string' && refDoc.supplierName) ||
-          (typeof partyDoc?.data.name === 'string' ? partyDoc.data.name : null),
-    referenceNumber:
+    partyName: (() => {
+      const rawName =
+        normalized.type === 'sales_return'
+          ? (typeof refDoc.customerName === 'string' && refDoc.customerName) ||
+            (typeof partyDoc?.data.name === 'string' ? partyDoc.data.name : null)
+          : (typeof refDoc.supplierName === 'string' && refDoc.supplierName) ||
+            (typeof partyDoc?.data.name === 'string' ? partyDoc.data.name : null);
+      return rawName ? String(rawName).trim().slice(0, 160) : null;
+    })(),
+    referenceNumber: (
       normalized.type === 'sales_return'
         ? String(refDoc.invoiceNumber || normalized.referenceId)
-        : String(refDoc.supplierInvoiceNo || normalized.referenceId),
+        : String(refDoc.supplierInvoiceNo || normalized.referenceId)
+    ).slice(0, 128),
     lines: finalLines,
     batchDeductions,
     stockMovements,

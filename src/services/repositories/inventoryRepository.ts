@@ -45,7 +45,8 @@ import {
   type PharmacyOwnerCandidate,
 } from '../../domain/accessControl.ts';
 import { BackendCallError, callBackend } from '../functionsClient.ts';
-import { subscribeQuery, type FirestoreSyncError } from './firestoreUtils.ts';
+import { subscribeAllByPharmacy, type FirestoreSyncError } from './firestoreUtils.ts';
+import { compareByFieldWithIdTieBreak } from '../../domain/pagination.ts';
 
 export interface UpsertProductPayload {
   pharmacyId: string;
@@ -82,16 +83,19 @@ export function subscribeProducts(
   onData: (products: Product[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'products'), where('pharmacyId', '==', pharmacyId), limit(500));
-  return subscribeQuery<Product & Record<string, unknown>>(
-    q,
-    `products?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<Product & Record<string, unknown>>(
+    'products',
+    pharmacyId,
     'productId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => a.name.localeCompare(b.name));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.name || '', (x) => x.productId, 'asc')
+        ),
+    }
   );
 }
 
@@ -100,17 +104,13 @@ export function subscribeProductBarcodes(
   onData: (barcodes: ProductBarcode[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'productBarcodes'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(500)
-  );
-  return subscribeQuery<ProductBarcode & Record<string, unknown>>(
-    q,
-    `productBarcodes?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<ProductBarcode & Record<string, unknown>>(
+    'productBarcodes',
+    pharmacyId,
     'id',
     onData,
-    onError
+    onError,
+    { pageSize: 500 }
   );
 }
 
@@ -119,16 +119,19 @@ export function subscribeBatches(
   onData: (batches: Batch[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(collection(db, 'batches'), where('pharmacyId', '==', pharmacyId), limit(500));
-  return subscribeQuery<Batch & Record<string, unknown>>(
-    q,
-    `batches?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<Batch & Record<string, unknown>>(
+    'batches',
+    pharmacyId,
     'batchId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.expiryDate || '', (x) => x.batchId, 'asc')
+        ),
+    }
   );
 }
 
@@ -137,20 +140,19 @@ export function subscribeStockMovements(
   onData: (movements: StockMovement[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'stockMovements'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(2000)
-  );
-  return subscribeQuery<StockMovement & Record<string, unknown>>(
-    q,
-    `stockMovements?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<StockMovement & Record<string, unknown>>(
+    'stockMovements',
+    pharmacyId,
     'id',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.id, 'desc')
+        ),
+    }
   );
 }
 
@@ -159,22 +161,224 @@ function isFunctionUnavailableError(err: unknown): boolean {
   return err.code === 'internal' || err.code === 'not-found' || err.code === 'unavailable';
 }
 
+const ALLOWED_PRODUCT_DOSAGE_FORMS = new Set<Product['dosageForm']>([
+  'tablet',
+  'capsule',
+  'syrup',
+  'injection',
+  'cream',
+  'drops',
+  'other',
+]);
+
+const ALLOWED_PRODUCT_SOURCES = new Set([
+  'pharmacy_entered',
+  'catalogue',
+  'imported',
+  'pharmacist_confirmed_photo',
+]);
+
+const ALLOWED_GST_RATES = new Set<0 | 5 | 12 | 18>([0, 5, 12, 18]);
+
 export async function upsertProductRemote(
   payload: UpsertProductPayload
 ): Promise<{ productId: string; success: boolean }> {
   try {
     return await callBackend<UpsertProductPayload, { productId: string; success: boolean }>(
       'upsertProduct',
-      payload
+      payload,
+      { silent: true }
     );
   } catch (err) {
-    if (isFunctionUnavailableError(err)) {
+    if (!shouldUseFirestoreSaleFallback(err)) {
+      throw err;
+    }
+
+    const user = auth.currentUser;
+    if (!user) {
+      throw new BackendCallError('unauthenticated', 'Please sign in to save medicine products.');
+    }
+    if (!user.emailVerified) {
+      throw new BackendCallError('permission-denied', 'Verified email is required to save medicine products.');
+    }
+
+    const cleanMrp = Math.round(Number(payload.mrpPaise));
+    if (!Number.isSafeInteger(cleanMrp) || cleanMrp <= 0 || cleanMrp > 100000000) {
+      throw new BackendCallError('invalid-argument', 'MRP must be greater than zero.');
+    }
+    const cleanSelling =
+      payload.sellingPricePaise !== undefined && payload.sellingPricePaise !== null
+        ? Math.round(Number(payload.sellingPricePaise))
+        : cleanMrp;
+    if (!Number.isSafeInteger(cleanSelling) || cleanSelling <= 0 || cleanSelling > cleanMrp) {
+      throw new BackendCallError('invalid-argument', 'Selling price must be between 1 paisa and MRP.');
+    }
+    const rawGst = Number(payload.gstPercent);
+    if (!ALLOWED_GST_RATES.has(rawGst as 0 | 5 | 12 | 18)) {
+      throw new BackendCallError('invalid-argument', 'GST rate must be 0%, 5%, 12%, or 18%.');
+    }
+    const cleanGst = rawGst as 0 | 5 | 12 | 18;
+
+    if (payload.productId) {
+      const prodRef = doc(db, 'products', payload.productId);
+      const prodSnap = await getDoc(prodRef);
+      if (!prodSnap.exists()) {
+        throw new BackendCallError('not-found', 'Medicine product not found.');
+      }
+      const existing = prodSnap.data() as Record<string, unknown>;
+      if (existing.pharmacyId !== payload.pharmacyId) {
+        throw new BackendCallError('permission-denied', 'Product does not belong to this pharmacy.');
+      }
+
+      const sameNonPrice =
+        payload.name.trim().slice(0, 160) === String(existing.name || '').trim() &&
+        (payload.genericName?.trim() || 'Not specified').slice(0, 200) ===
+          String(existing.genericName || 'Not specified').trim() &&
+        (payload.strength?.trim() || 'Standard').slice(0, 80) ===
+          String(existing.strength || 'Standard').trim() &&
+        payload.dosageForm === existing.dosageForm &&
+        (payload.manufacturer?.trim() || 'Standard').slice(0, 160) ===
+          String(existing.manufacturer || 'Standard').trim() &&
+        (payload.packSize?.trim() || '1 strip').slice(0, 80) ===
+          String(existing.packSize || '1 strip').trim() &&
+        Math.min(10000, Math.max(1, Math.round(payload.unitsPerPack || 1))) ===
+          Number(existing.unitsPerPack || 1) &&
+        Math.min(1000000, Math.max(0, Math.round(payload.lowStockThreshold || 0))) ===
+          Number(existing.lowStockThreshold ?? 0) &&
+        Boolean(payload.isScheduleH) === Boolean(existing.isScheduleH) &&
+        payload.status === existing.status;
+
+      if (sameNonPrice) {
+        await updateProductPricesRemote({
+          pharmacyId: payload.pharmacyId,
+          productId: payload.productId,
+          prev: {
+            mrpPaise: Number(existing.mrpPaise ?? cleanMrp),
+            sellingPricePaise:
+              typeof existing.sellingPricePaise === 'number'
+                ? existing.sellingPricePaise
+                : undefined,
+            gstPercent: Number(existing.gstPercent ?? cleanGst),
+          },
+          next: {
+            mrpPaise: cleanMrp,
+            sellingPricePaise: cleanSelling,
+            gstPercent: cleanGst,
+          },
+        });
+        return { productId: payload.productId, success: true };
+      }
+
       throw new BackendCallError(
         'unavailable',
-        'Saving medicine products directly requires the deployed Cloud Functions backend on this Starter Tier environment. Use General Items for direct client-side inventory management.'
+        'Editing existing medicine details or archiving products requires the deployed Cloud Functions backend on this Starter Tier environment. You can still update MRP, selling price, GST rate, or packaging settings.'
       );
     }
-    throw err;
+
+    const cleanName = String(payload.name || '').trim().slice(0, 160);
+    if (!cleanName) {
+      throw new BackendCallError('invalid-argument', 'Medicine name is required.');
+    }
+    const cleanGeneric = (payload.genericName?.trim() || 'Not specified').slice(0, 200);
+    const cleanComposition = payload.composition?.trim().slice(0, 240);
+    const cleanStrength = (payload.strength?.trim() || 'Standard').slice(0, 80);
+    const cleanDosageForm = ALLOWED_PRODUCT_DOSAGE_FORMS.has(payload.dosageForm)
+      ? payload.dosageForm
+      : 'other';
+    const cleanManufacturer = (payload.manufacturer?.trim() || 'Standard').slice(0, 160);
+    const cleanPackSize = (payload.packSize?.trim() || '1 strip').slice(0, 80);
+    const cleanUnits = Math.min(10000, Math.max(1, Math.round(payload.unitsPerPack || 1)));
+    const cleanLowStock = Math.min(1000000, Math.max(0, Math.round(payload.lowStockThreshold || 0)));
+    const cleanHsn = payload.hsnCode ? String(payload.hsnCode).trim() : '';
+    const cleanSource = ALLOWED_PRODUCT_SOURCES.has(String(payload.source || ''))
+      ? payload.source
+      : 'pharmacy_entered';
+    const cleanNotes = payload.notes?.trim().slice(0, 400);
+
+    const memRef = doc(db, 'memberships', `${payload.pharmacyId}_${user.uid}`);
+    const pharmacyRef = doc(db, 'pharmacies', payload.pharmacyId);
+    const newProductRef = doc(collection(db, 'products'));
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const [memSnap, pharmacySnap] = await Promise.all([
+          tx.get(memRef),
+          tx.get(pharmacyRef),
+        ]);
+        assertOperationalMembershipAndSubscription({
+          member: memSnap.exists() ? (memSnap.data() as MembershipRecordCandidate) : undefined,
+          pharmacy: pharmacySnap.exists()
+            ? (pharmacySnap.data() as PharmacyOwnerCandidate)
+            : undefined,
+          actorUid: user.uid,
+          actorEmail: user.email ?? null,
+          ownerRequiredMessage: 'Only the verified Pharmacy Owner can create medicine products.',
+          actionLabel: 'create medicine products',
+        });
+
+        const now = serverTimestamp();
+        const docData: Record<string, unknown> = {
+          productId: newProductRef.id,
+          pharmacyId: payload.pharmacyId,
+          ...(payload.catalogueId?.trim()
+            ? { catalogueId: payload.catalogueId.trim().slice(0, 120) }
+            : {}),
+          name: cleanName,
+          nameLower: cleanName.toLowerCase(),
+          genericName: cleanGeneric,
+          genericNameLower: cleanGeneric.toLowerCase(),
+          ...(cleanComposition ? { composition: cleanComposition } : {}),
+          strength: cleanStrength,
+          dosageForm: cleanDosageForm,
+          manufacturer: cleanManufacturer,
+          packSize: cleanPackSize,
+          unitsPerPack: cleanUnits,
+          baseUnit: (payload.baseUnit?.trim().toLowerCase() || 'unit').slice(0, 30),
+          packagingUnits: [],
+          packConfigConfirmed: false,
+          sellingPricePaise: cleanSelling,
+          mrpPaise: cleanMrp,
+          gstPercent: cleanGst,
+          ...(cleanHsn && /^[0-9]{4,8}$/.test(cleanHsn) ? { hsnCode: cleanHsn } : {}),
+          ...(payload.taxCategory ? { taxCategory: payload.taxCategory } : {}),
+          lowStockThreshold: cleanLowStock,
+          ...(payload.minStockUnits !== undefined
+            ? {
+                minStockUnits: Math.min(
+                  1000000,
+                  Math.max(0, Math.round(payload.minStockUnits))
+                ),
+              }
+            : {}),
+          ...(payload.maxStockUnits !== undefined && payload.maxStockUnits > 0
+            ? {
+                maxStockUnits: Math.min(
+                  10000000,
+                  Math.max(1, Math.round(payload.maxStockUnits))
+                ),
+              }
+            : {}),
+          isScheduleH: Boolean(payload.isScheduleH),
+          barcodes: [],
+          ...(cleanNotes ? { notes: cleanNotes } : {}),
+          source: cleanSource,
+          verified: true,
+          verifiedByUid: user.uid,
+          verifiedAt: now,
+          status: 'active',
+          createdByUid: user.uid,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.set(newProductRef, docData);
+      });
+      return { productId: newProductRef.id, success: true };
+    } catch (fsErr) {
+      mapPlanOrFirestoreError(
+        fsErr,
+        'Permission denied creating medicine product. Confirm you are signed in as the verified Pharmacy Owner with an active subscription.'
+      );
+    }
   }
 }
 
@@ -185,14 +389,131 @@ export async function linkBarcodeRemote(payload: {
   symbology?: string;
   source?: string;
 }): Promise<{ success: boolean }> {
-  return callBackend<typeof payload, { success: boolean }>('linkBarcode', payload);
+  try {
+    return await callBackend<typeof payload, { success: boolean }>('linkBarcode', payload, {
+      silent: true,
+    });
+  } catch (err) {
+    if (!shouldUseFirestoreSaleFallback(err)) {
+      throw err;
+    }
+
+    const user = auth.currentUser;
+    if (!user) {
+      throw new BackendCallError('unauthenticated', 'Please sign in to link barcodes.');
+    }
+    if (!user.emailVerified) {
+      throw new BackendCallError('permission-denied', 'Verified email is required to link barcodes.');
+    }
+
+    const cleanBarcode = String(payload.barcode || '').trim();
+    if (!/^[0-9]{8,14}$/.test(cleanBarcode)) {
+      throw new BackendCallError('invalid-argument', 'Barcode must be 8 to 14 numeric digits.');
+    }
+
+    const symbology =
+      payload.symbology === 'GS1_GTIN14' || cleanBarcode.length === 14 ? 'GS1_GTIN14' : 'EAN_13';
+    const source = ALLOWED_PRODUCT_SOURCES.has(String(payload.source || ''))
+      ? String(payload.source)
+      : 'pharmacy_entered';
+    const barcodeDocId = `${payload.pharmacyId}_${cleanBarcode}`;
+
+    const memRef = doc(db, 'memberships', `${payload.pharmacyId}_${user.uid}`);
+    const pharmacyRef = doc(db, 'pharmacies', payload.pharmacyId);
+    const prodRef = doc(db, 'products', payload.productId);
+    const barcodeRef = doc(db, 'productBarcodes', barcodeDocId);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const [memSnap, pharmacySnap, prodSnap, barcodeSnap] = await Promise.all([
+          tx.get(memRef),
+          tx.get(pharmacyRef),
+          tx.get(prodRef),
+          tx.get(barcodeRef),
+        ]);
+        assertFallbackMemberAndSub(
+          memSnap.exists() ? (memSnap.data() as Record<string, unknown>) : undefined,
+          pharmacySnap.exists() ? (pharmacySnap.data() as Record<string, unknown>) : undefined,
+          { uid: user.uid, email: user.email }
+        );
+        if (!prodSnap.exists()) {
+          throw new BackendCallError('not-found', 'Target medicine product not found.');
+        }
+        const prodData = prodSnap.data() as Record<string, unknown>;
+        if (prodData.pharmacyId !== payload.pharmacyId) {
+          throw new BackendCallError('permission-denied', 'Product does not belong to this pharmacy.');
+        }
+        if (barcodeSnap.exists()) {
+          const existing = barcodeSnap.data() as Record<string, unknown>;
+          if (existing.productId === payload.productId) {
+            return;
+          }
+          throw new BackendCallError(
+            'failed-precondition',
+            `Barcode ${cleanBarcode} is already linked to another medicine in your pharmacy.`
+          );
+        }
+
+        tx.set(barcodeRef, {
+          id: barcodeDocId,
+          pharmacyId: payload.pharmacyId,
+          productId: payload.productId,
+          barcode: cleanBarcode,
+          symbology,
+          source,
+          verified: true,
+          verifiedByUid: user.uid,
+          verifiedAt: serverTimestamp(),
+        });
+      });
+      return { success: true };
+    } catch (fsErr) {
+      mapPlanOrFirestoreError(
+        fsErr,
+        'Permission denied linking barcode. Confirm owner access and active subscription.'
+      );
+    }
+  }
 }
 
 export async function lookupBarcodeRemote(payload: {
   pharmacyId: string;
   barcode: string;
 }): Promise<Record<string, unknown>> {
-  return callBackend<typeof payload, Record<string, unknown>>('lookupBarcode', payload);
+  try {
+    return await callBackend<typeof payload, Record<string, unknown>>('lookupBarcode', payload, {
+      silent: true,
+    });
+  } catch (err) {
+    if (!isFunctionUnavailableError(err)) {
+      throw err;
+    }
+    const cleanBarcode = String(payload.barcode || '').trim();
+    if (auth.currentUser && payload.pharmacyId && /^[0-9]{8,14}$/.test(cleanBarcode)) {
+      try {
+        const barcodeSnap = await getDoc(
+          doc(db, 'productBarcodes', `${payload.pharmacyId}_${cleanBarcode}`)
+        );
+        if (barcodeSnap.exists()) {
+          const data = barcodeSnap.data() as Record<string, unknown>;
+          const productId = String(data.productId || '');
+          if (productId) {
+            const prodSnap = await getDoc(doc(db, 'products', productId));
+            if (prodSnap.exists()) {
+              return {
+                found: true,
+                source: 'pharmacy_barcode',
+                product: prodSnap.data(),
+              };
+            }
+          }
+        }
+      } catch {
+        // Ignore fallback lookup permission errors cleanly
+      }
+    }
+    return { found: false, notFound: true };
+  }
 }
 
 export async function changeBatchStatusRemote(payload: {
@@ -209,7 +530,135 @@ export async function changeBatchStatusRemote(payload: {
   removedQuantity: number;
   balanceAfter: number;
 }> {
-  return callBackend<typeof payload, any>('changeBatchStatus', payload);
+  try {
+    return await callBackend<typeof payload, any>('changeBatchStatus', payload, { silent: true });
+  } catch (err) {
+    if (!shouldUseFirestoreSaleFallback(err)) {
+      throw err;
+    }
+
+    const user = auth.currentUser;
+    if (!user) {
+      throw new BackendCallError('unauthenticated', 'Please sign in to update batch status.');
+    }
+    if (!user.emailVerified) {
+      throw new BackendCallError('permission-denied', 'Verified email is required to update batch status.');
+    }
+
+    const targetStatus: BatchStatus =
+      payload.action === 'quarantine'
+        ? 'quarantined'
+        : payload.action === 'return'
+          ? 'returned'
+          : 'written_off';
+
+    const batchRef = doc(db, 'batches', payload.batchId);
+    const initialSnap = await getDoc(batchRef);
+    if (!initialSnap.exists()) {
+      throw new BackendCallError('not-found', 'Target batch not found.');
+    }
+    const initialBatch = initialSnap.data() as Batch;
+    const pharmacyId = String(initialBatch.pharmacyId || '');
+    if (!pharmacyId) {
+      throw new BackendCallError('failed-precondition', 'Batch is missing pharmacy scope.');
+    }
+    if (initialBatch.status === targetStatus) {
+      throw new BackendCallError(
+        'failed-precondition',
+        `Batch is already marked ${targetStatus.replace('_', ' ')}.`
+      );
+    }
+    if (initialBatch.status !== 'active' && initialBatch.status !== 'quarantined') {
+      throw new BackendCallError(
+        'failed-precondition',
+        `Cannot transition batch from status "${initialBatch.status}".`
+      );
+    }
+
+    const priorQty = Math.max(0, Math.floor(Number(initialBatch.quantityOnHand || 0)));
+    const cleanReason = (payload.reason || '').trim().slice(0, 240);
+
+    if (priorQty > 0 && (payload.action === 'write_off' || payload.action === 'quarantine')) {
+      const mappedReason: InventoryAdjustmentReason =
+        payload.action === 'write_off'
+          ? cleanReason.toLowerCase().includes('expir')
+            ? 'expired_stock'
+            : 'damage'
+          : 'expired_stock';
+      const adjRes = await adjustInventoryStockFirestoreFallback({
+        pharmacyId,
+        batchId: payload.batchId,
+        adjustedQuantity: 0,
+        reason: mappedReason,
+        notes: cleanReason || `Batch ${payload.action.replace('_', ' ')}`,
+        markBatchStatus: targetStatus,
+        idempotencyKey:
+          payload.idempotencyKey || `batchstatus_${payload.batchId}_${payload.action}_${priorQty}`,
+      });
+      return {
+        success: true,
+        batchId: payload.batchId,
+        status: targetStatus,
+        newStatus: targetStatus,
+        quantityRemoved: adjRes.previousQuantity,
+        removedQuantity: adjRes.previousQuantity,
+        balanceAfter: adjRes.adjustedQuantity,
+      };
+    }
+
+    const memRef = doc(db, 'memberships', `${pharmacyId}_${user.uid}`);
+    const pharmacyRef = doc(db, 'pharmacies', pharmacyId);
+    try {
+      return await runTransaction(db, async (tx) => {
+        const [memSnap, pharmacySnap, batchSnap] = await Promise.all([
+          tx.get(memRef),
+          tx.get(pharmacyRef),
+          tx.get(batchRef),
+        ]);
+        assertFallbackMemberAndSub(
+          memSnap.exists() ? (memSnap.data() as Record<string, unknown>) : undefined,
+          pharmacySnap.exists() ? (pharmacySnap.data() as Record<string, unknown>) : undefined,
+          { uid: user.uid, email: user.email }
+        );
+        if (!batchSnap.exists()) {
+          throw new BackendCallError('not-found', 'Target batch not found.');
+        }
+        const batch = batchSnap.data() as Batch;
+        if (batch.status === targetStatus) {
+          throw new BackendCallError(
+            'failed-precondition',
+            `Batch is already marked ${targetStatus.replace('_', ' ')}.`
+          );
+        }
+        if (batch.status !== 'active' && batch.status !== 'quarantined') {
+          throw new BackendCallError(
+            'failed-precondition',
+            `Cannot transition batch from status "${batch.status}".`
+          );
+        }
+        const qty = Math.max(0, Math.floor(Number(batch.quantityOnHand || 0)));
+        tx.update(batchRef, {
+          quantityOnHand: 0,
+          status: targetStatus,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          success: true,
+          batchId: payload.batchId,
+          status: targetStatus,
+          newStatus: targetStatus,
+          quantityRemoved: qty,
+          removedQuantity: qty,
+          balanceAfter: 0,
+        };
+      });
+    } catch (fsErr) {
+      mapPlanOrFirestoreError(
+        fsErr,
+        'Permission denied updating batch status. Confirm owner access and active subscription.'
+      );
+    }
+  }
 }
 
 export function subscribeInventoryAdjustments(
@@ -217,20 +666,19 @@ export function subscribeInventoryAdjustments(
   onData: (adjustments: InventoryAdjustment[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'inventoryAdjustments'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(500)
-  );
-  return subscribeQuery<InventoryAdjustment & Record<string, unknown>>(
-    q,
-    `inventoryAdjustments?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<InventoryAdjustment & Record<string, unknown>>(
+    'inventoryAdjustments',
+    pharmacyId,
     'adjustmentId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 500,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.adjustmentId, 'desc')
+        ),
+    }
   );
 }
 
@@ -239,20 +687,19 @@ export function subscribeStockTransfers(
   onData: (transfers: StockTransfer[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'stockTransfers'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(250)
-  );
-  return subscribeQuery<StockTransfer & Record<string, unknown>>(
-    q,
-    `stockTransfers?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<StockTransfer & Record<string, unknown>>(
+    'stockTransfers',
+    pharmacyId,
     'transferId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.transferId, 'desc')
+        ),
+    }
   );
 }
 
@@ -261,20 +708,19 @@ export function subscribeStockAdjustmentRequests(
   onData: (requests: StockAdjustmentRequest[]) => void,
   onError: (err: FirestoreSyncError) => void
 ): () => void {
-  const q = query(
-    collection(db, 'stockAdjustmentRequests'),
-    where('pharmacyId', '==', pharmacyId),
-    limit(250)
-  );
-  return subscribeQuery<StockAdjustmentRequest & Record<string, unknown>>(
-    q,
-    `stockAdjustmentRequests?pharmacyId=${pharmacyId}`,
+  return subscribeAllByPharmacy<StockAdjustmentRequest & Record<string, unknown>>(
+    'stockAdjustmentRequests',
+    pharmacyId,
     'requestId',
-    (rows) => {
-      const sorted = [...rows].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onData(sorted);
-    },
-    onError
+    onData,
+    onError,
+    {
+      pageSize: 250,
+      sort: (rows) =>
+        [...rows].sort((a, b) =>
+          compareByFieldWithIdTieBreak(a, b, (x) => x.createdAt || '', (x) => x.requestId, 'desc')
+        ),
+    }
   );
 }
 
@@ -468,12 +914,9 @@ async function confirmProductPackagingFirestoreFallback(payload: {
     const msg = String((err as { message?: unknown })?.message || '');
     console.error('[Medical Zen Packaging Fallback Error]', {
       stage: state.stage,
-      failedPath: state.failedPath,
+      collection: state.failedPath ? state.failedPath.split('/')[0] : 'products',
       code,
-      message: msg,
-      pharmacyId: payload.pharmacyId,
-      productId: payload.productId,
-      uid: user.uid,
+      authenticated: Boolean(user),
       emailVerified: user.emailVerified,
     });
     if (code.includes('permission-denied')) {
@@ -1161,10 +1604,20 @@ export async function dispatchStockTransferRemote(payload: {
   idempotencyKey: string;
   lines: Array<{ productId: string; sourceBatchId: string; quantity: number }>;
 }): Promise<{ success: boolean; transferId: string; transferNumber: string }> {
-  return callBackend<typeof payload, { success: boolean; transferId: string; transferNumber: string }>(
-    'dispatchStockTransfer',
-    payload
-  );
+  try {
+    return await callBackend<
+      typeof payload,
+      { success: boolean; transferId: string; transferNumber: string }
+    >('dispatchStockTransfer', payload, { silent: true });
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Inter-branch stock transfers require the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function receiveStockTransferRemote(payload: {
@@ -1173,10 +1626,21 @@ export async function receiveStockTransferRemote(payload: {
   receiveNotes?: string | null;
   idempotencyKey: string;
 }): Promise<{ success: boolean; transferId: string; status: string }> {
-  return callBackend<typeof payload, { success: boolean; transferId: string; status: string }>(
-    'receiveStockTransfer',
-    payload
-  );
+  try {
+    return await callBackend<typeof payload, { success: boolean; transferId: string; status: string }>(
+      'receiveStockTransfer',
+      payload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Receiving stock transfers requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function cancelStockTransferRemote(payload: {
@@ -1185,10 +1649,21 @@ export async function cancelStockTransferRemote(payload: {
   cancelReason: string;
   idempotencyKey: string;
 }): Promise<{ success: boolean; transferId: string; status: string }> {
-  return callBackend<typeof payload, { success: boolean; transferId: string; status: string }>(
-    'cancelStockTransfer',
-    payload
-  );
+  try {
+    return await callBackend<typeof payload, { success: boolean; transferId: string; status: string }>(
+      'cancelStockTransfer',
+      payload,
+      { silent: true }
+    );
+  } catch (err) {
+    if (isFunctionUnavailableError(err)) {
+      throw new BackendCallError(
+        'unavailable',
+        'Cancelling stock transfers requires the deployed Cloud Functions backend, which is not active on this Starter Tier environment.'
+      );
+    }
+    throw err;
+  }
 }
 
 const VALID_SCAN_DECISIONS = new Set([
